@@ -1181,7 +1181,7 @@ function fbMembersCard(){
     <p class="muted" style="margin-bottom:0">승인된 사람은 일정·가계부·체크리스트를 고칠 수 있어요. 설정, 환율, 승인 관리는 관리자만 할 수 있어요.</p></div>`;
 }
 
-const APP_VER='2026.12.05-4';
+const APP_VER='2026.12.05-5';
 /* 공개 링크: 새 버전이 올라오면 자동으로 새로고침 (휴대폰 캐시 때문에 옛 화면이 보이는 문제 해결) */
 async function checkAppUpdate(){
   if(!(FB||VIEWER)||!/^https?:/.test(location.protocol)) return;
@@ -3151,13 +3151,13 @@ document.addEventListener('input',e=>{
 });
 /* 날짜 칸: 숫자를 치는 도중(예: 31의 '3')에 저장·다시 그리기가 일어나 입력이 끊기던 문제 → 칸을 벗어날 때 한 번만 저장 */
 document.addEventListener('focusout',e=>{
-  const t=e.target; if(!t||t.type!=='date'||!t.__dirty) return;
+  const t=e.target; if(!t||!t.__dirty) return;
   t.__dirty=false; t.__commit=true; t.dispatchEvent(new Event('change',{bubbles:true})); t.__commit=false;
 });
-document.addEventListener('keydown',e=>{ const t=e.target; if(e.key==='Enter'&&t&&t.type==='date'&&t.__dirty) t.blur(); });
+document.addEventListener('keydown',e=>{ const t=e.target; if(e.key==='Enter'&&t&&t.__dirty) t.blur(); });
 document.addEventListener('change',async e=>{
   const t=e.target,d=t.dataset;
-  if(t.type==='date'&&(d.set||d.fl)&&!t.__commit&&document.activeElement===t){ t.__dirty=true; return; }
+  if((t.type==='date'||t.type==='time')&&(d.set||d.fl||d.stopTime||d.mjb)&&!t.__commit&&document.activeElement===t){ t.__dirty=true; return; }
   if(d.fl){const [k,f]=d.fl.split('.');const cur={...(state.settings[k]||{})};
     if(f==='no'){ await applyFlightNo(k,t.value,true); return; }
     else { cur[f]=t.value; if(f==='dep'||f==='arr'||f==='from'||f==='to'){ const hit=FLIGHT_TABLE[cur.no]; if(hit&&hit[f]!==undefined&&hit[f]!==t.value) cur.auto=false; } }
