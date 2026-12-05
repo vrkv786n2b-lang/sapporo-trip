@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>삿포로 여행</title>
+<title>우리 여행</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <meta name="theme-color" content="#14213d">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="삿포로 여행">
+<meta name="apple-mobile-web-app-title" content="우리 여행">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta property="og:title" content="삿포로 여행 일정 (11/30~12/3)">
+<meta property="og:title" content="우리 여행 플래너">
 <meta property="og:description" content="일정·동선·지도·가계부·체크리스트를 앱처럼 보기">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&display=swap">
@@ -168,11 +168,15 @@ body.mapfull nav{display:none!important}
 .leaflet-tooltip{font-weight:700;font-size:12px}
 .item.flash>.stop{animation:flash 1.6s ease}
 @keyframes flash{0%,40%{background:#fff3c4;box-shadow:0 0 0 3px #f6c84c}100%{}}
+.triptabs{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px}
+.triptabs .tt{border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.12);color:#fff;border-radius:999px;padding:5px 12px;font-size:13px;font-weight:700;cursor:pointer}
+.triptabs .tt.on{background:#fff;color:#14213d;border-color:#fff}
+.triptabs .tt.add{border-style:dashed;opacity:.9}
 </style>
 </head>
 <body>
 <header>
-  <svg class="scene" viewBox="0 0 400 220" preserveAspectRatio="xMidYMax meet" aria-hidden="true">
+  <svg class="scene" id="sceneSvg" viewBox="0 0 400 220" preserveAspectRatio="xMidYMax meet" aria-hidden="true">
     <rect width="400" height="220" fill="#13254a"/>
     <g fill="#1b3160"><rect x="0" y="118" width="64" height="62"/><rect x="58" y="134" width="46" height="46"/><rect x="292" y="104" width="54" height="76"/><rect x="340" y="126" width="60" height="54"/><rect x="230" y="140" width="56" height="40"/></g>
     <g fill="#25407a"><rect x="104" y="146" width="40" height="34"/><rect x="262" y="152" width="34" height="28"/></g>
@@ -186,7 +190,8 @@ body.mapfull nav{display:none!important}
   </svg>
   <div class="hero-text">
     <span id="dday" class="dday" style="display:none"></span>
-    <h1 id="tripTitle">삿포로 여행</h1>
+    <h1 id="tripTitle">우리 여행</h1>
+    <div id="tripTabs" class="triptabs"></div>
     <div class="meta"><span id="tripDates">날짜를 설정해 주세요</span><span id="syncBadge" class="sync wait"><i></i><span>연결 중</span></span></div>
   </div>
 </header>
@@ -209,6 +214,241 @@ body.mapfull nav{display:none!important}
 /* =========================================================
    1. 기본 데이터: 장소·역·노선
    ========================================================= */
+/* ===== 여러 여행 (삿포로·다카마쓰·추가 여행) ===== */
+const TRIP_BUILTIN={
+  sapporo:{id:'sapporo',name:'삿포로 여행',short:'삿포로',emoji:'❄️',region:'sapporo'},
+  takamatsu:{id:'takamatsu',name:'다카마쓰 가족여행',short:'다카마쓰',emoji:'🍜',region:'takamatsu'}
+};
+function gLS(k,d){try{const v=localStorage.getItem('trip_'+k);return v?JSON.parse(v):d}catch(e){return d}}
+function sLS(k,v){try{localStorage.setItem('trip_'+k,JSON.stringify(v))}catch(e){}}
+let TRIP_REG=gLS('reg',{});
+function tripList(){return [...Object.values(TRIP_BUILTIN),...Object.values(TRIP_REG).filter(t=>t&&t.id&&!TRIP_BUILTIN[t.id])]}
+function findTrip(id){return TRIP_BUILTIN[id]||TRIP_REG[id]||null}
+function pickTripId(){
+  let id=''; try{id=new URLSearchParams(location.search).get('trip')||''}catch(e){}
+  if(!id) id=gLS('cur','sapporo');
+  return findTrip(id)?id:'sapporo';
+}
+let TRIP_ID=pickTripId(), TRIP=findTrip(TRIP_ID), REGION=TRIP.region||'generic';
+function LSP(){return TRIP_ID==='sapporo'?'sp_':'sp_'+TRIP_ID+'_'}
+function APN(){return REGION==='sapporo'?'신치토세':REGION==='takamatsu'?'다카마쓰':'현지 공항'}
+let PLACES=[],AREAS={},ROUTES={},AIRPORT=null,COURSES=[],PLAN_PRESET={},SHOP_CATS=[],SHOP_ITEMS=[],SHOP_STORES=[],CLIMATE=[],BASEMAPS=[],OUTLINE=[],RAIL=[],TOWNS=[],FLIGHT_TABLE={},DEFAULT_CHECK=[],CHECK_CATS=[],ISLANDS={},GEO={};
+const ISLAND_BUS={naoshima:'나오시마 마을버스 (요금 균일) 또는 자전거',teshima:'데시마 섬 버스 또는 전동자전거',shodoshima:'쇼도시마 올리브버스 (편수가 적어요)',megijima:'메기지마 섬 버스'};
+/* ===== 다카마쓰(가가와) 지역 데이터 (좌표는 OpenStreetMap 기준, 2026.12 확인) ===== */
+const TAKA_AREAS = {
+  takamatsu:'다카마쓰 시내', yashima:'야시마·무레', airport:'다카마쓰 공항', naoshima:'나오시마', teshima:'데시마',
+  shodoshima:'쇼도시마', megijima:'메기지마', kotohira:'고토히라', marugame:'마루가메', zentsuji:'젠쓰지',
+  mitoyo:'미토요·간온지', ayagawa:'아야가와 (우동 시골)', manno:'만노', other:'기타 지역'
+};
+const TAKA_ROWS = [
+ ['airport','다카마쓰 공항',34.2152,134.0194,'airport','교통',[],0,'','takamatsu airport 高松空港 공항'],
+ ['tk-st','JR 다카마쓰역',34.3507,134.0469,'takamatsu','교통',[],0,'','takamatsu station 高松駅 다카마쓰역 JR'],
+ ['port','다카마쓰항 (페리 터미널)',34.3527,134.0498,'takamatsu','교통',[],0,'나오시마·쇼도시마·데시마·메기지마 페리 출발','takamatsu port 高松港 フェリー 페리 선착장'],
+ ['kotoden-chikko','고토덴 다카마쓰칫코역',34.3497,134.0496,'takamatsu','교통',[],0,'고토히라선 시작역','kotoden takamatsu chikko 高松築港 고토덴'],
+ ['kawaramachi','고토덴 가와라마치역',34.3389,134.0528,'takamatsu','교통',[],0,'고토덴 3개 노선 환승역','kawaramachi 瓦町 고토덴 환승'],
+ ['ritsurin','리쓰린 공원',34.3295,134.0439,'takamatsu','관광',[],0,'JR 리쓰린코엔기타구치역 도보 3분 · 고토덴 리쓰린코엔역 도보 10분','ritsurin garden 栗林公園 정원 와센 뱃놀이 일보일경'],
+ ['tamamo','다마모 공원 (다카마쓰성 터)',34.3509,134.0505,'takamatsu','관광',[],0,'다카마쓰역 도보 3분','tamamo park takamatsu castle 玉藻公園 高松城 도미 먹이주기 수성'],
+ ['symbol-tower','선포트 다카마쓰 · 심볼 타워',34.3518,134.0464,'takamatsu','관광',[],0,'다카마쓰역 바로 옆','sunport symbol tower サンポート 전망대'],
+ ['lighthouse','빨간 등대 (세토시루베)',34.3566,134.0540,'takamatsu','관광',[],0,'선포트에서 방파제 따라 도보 약 10분','red lighthouse せとしるべ 등대 유리 등대 노을'],
+ ['kitahama','기타하마 앨리 (창고 카페 거리)',34.3510,134.0567,'takamatsu','카페',[],0,'','kitahama alley 北浜alley 카페 창고 리노베이션'],
+ ['marugamemachi','마루가메마치 상점가',34.3430,134.0510,'takamatsu','쇼핑',[],0,'지붕 있는 2.7km 아케이드','marugamemachi 丸亀町商店街 아케이드 쇼핑 드럭스토어'],
+ ['hyogomachi','효고마치 상점가',34.3466,134.0486,'takamatsu','쇼핑',[],0,'','hyogomachi 兵庫町商店街 상점가'],
+ ['mitsukoshi','다카마쓰 미쓰코시 백화점',34.3464,134.0515,'takamatsu','쇼핑',[],0,'','mitsukoshi 高松三越 백화점'],
+ ['yumetown','유메타운 다카마쓰',34.3170,134.0415,'takamatsu','쇼핑',[],0,'시내에서 버스·택시 약 15분','youme town ゆめタウン 쇼핑몰'],
+ ['aeon','이온몰 다카마쓰',34.3522,134.0056,'takamatsu','쇼핑',[],0,'다카마쓰역에서 버스 약 20분','aeon mall イオンモール 쇼핑몰'],
+ ['bakaichidai','우동 바카이치다이 (가마버터 우동)',34.3368,134.0586,'takamatsu','맛집',[],0,'가와라마치역 도보 약 10분 · 아침 일찍 열어요','udon bakaichidai うどんバカ一代 釜バター 우동'],
+ ['ueharaya','우에하라야 본점 (셀프 우동)',34.3279,134.0464,'takamatsu','맛집',[],0,'리쓰린 공원 동문 근처','ueharaya 上原屋本店 우동 셀프'],
+ ['ikkaku-tk','호네쓰키도리 잇카쿠 다카마쓰점',34.3431,134.0488,'takamatsu','맛집',[],0,'','ikkaku honetsukidori 骨付鳥 一鶴 닭다리 구이 저녁'],
+ ['yashima','야시마 산 정상 (야시마지·야시마루)',34.3584,134.0989,'yashima','관광',[],0,'고토덴 야시마역에서 셔틀버스 약 10분','yashima 屋島 屋島寺 やしまーる 전망대 야경'],
+ ['yashima-aq','신 야시마 수족관',34.3581,134.0997,'yashima','관광',[],0,'야시마 산 정상','new yashima aquarium 新屋島水族館 수족관 돌고래'],
+ ['shikokumura','시코쿠무라 (야외 민가 박물관)',34.3451,134.1096,'yashima','관광',[],0,'고토덴 야시마역 도보 약 5분','shikoku mura 四国村 민가 넝쿨다리 단풍'],
+ ['noguchi','이사무 노구치 정원 미술관 (사전 예약)',34.3550,134.1251,'yashima','관광',[],0,'사전 예약 필수','isamu noguchi garden museum イサム・ノグチ 미술관'],
+ ['naoshima-port','나오시마 미야노우라항',34.4564,133.9741,'naoshima','교통',[],0,'다카마쓰항에서 페리 약 50분','naoshima miyanoura 宮浦港 直島 나오시마항'],
+ ['red-pumpkin','빨간 호박 (구사마 야요이)',34.4590,133.9744,'naoshima','관광',[],0,'미야노우라항 바로 앞','red pumpkin 赤かぼちゃ 草間彌生 빨간호박'],
+ ['iloveyu','나오시마 목욕탕 I♥湯',34.4601,133.9745,'naoshima','관광',[],0,'미야노우라항 도보 약 2분','naoshima bath i love yu アイラヴユ 목욕탕 센토'],
+ ['chichu','지추 미술관 (사전 예약)',34.4478,133.9848,'naoshima','관광',[],0,'온라인 날짜·시간 지정 예약 필수','chichu art museum 地中美術館 모네 안도 다다오'],
+ ['benesse','베네세 하우스 뮤지엄',34.4452,133.9907,'naoshima','관광',[],0,'','benesse house museum ベネッセハウス 미술관'],
+ ['yellow-pumpkin','노란 호박 (구사마 야요이)',34.4436,133.9945,'naoshima','관광',[],0,'베네세 하우스 해변 부두 · 사진 대기 줄 있어요','yellow pumpkin 南瓜 草間彌生 노란호박'],
+ ['honmura','혼무라 이에 프로젝트',34.4578,134.0045,'naoshima','관광',[],0,'미야노우라항에서 마을버스 약 10분','honmura art house project 家プロジェクト 本村'],
+ ['teshima','데시마 미술관',34.4900,134.0913,'teshima','관광',[],0,'데시마 이에우라항에서 버스·전동자전거 · 시간 지정 예약','teshima art museum 豊島美術館'],
+ ['megijima','메기지마 (도깨비섬)',34.3943,134.0497,'megijima','관광',[],0,'다카마쓰항에서 페리 약 20분','megijima 女木島 鬼ヶ島 도깨비 동굴'],
+ ['tonosho','쇼도시마 도노쇼항',34.4890,134.1721,'shodoshima','교통',[],0,'다카마쓰항에서 페리 약 60분 · 고속선 약 35분','shodoshima tonosho 土庄港 小豆島 쇼도시마항'],
+ ['angel-road','엔젤 로드',34.4776,134.1886,'shodoshima','관광',[],0,'썰물 때만 길이 열려요 · 간조 시각 꼭 확인','angel road エンジェルロード 천사의 산책로'],
+ ['olive-park','쇼도시마 올리브 공원',34.4729,134.2737,'shodoshima','관광',[],0,'빗자루 들고 찍는 마녀 배달부 사진 명소','olive park オリーブ公園 빗자루 그리스 풍차 올리브'],
+ ['kankakei','간카케이 (로프웨이)',34.5156,134.3004,'shodoshima','관광',[],0,'단풍 명소 · 로프웨이','kankakei 寒霞渓 로프웨이 단풍 협곡'],
+ ['kotohiragu','고토히라궁 (곤피라상)',34.1840,133.8094,'kotohira','관광',[],0,'고토히라역 도보 약 15분 + 본궁까지 785계단','kotohira shrine 金刀比羅宮 こんぴらさん 계단 신사'],
+ ['kotohira-st','고토덴 고토히라역',34.1886,133.8220,'kotohira','교통',[],0,'','kotoden kotohira station 琴電琴平駅 고토히라역'],
+ ['nakano-udon','나카노 우동학교 (우동 만들기 체험)',34.1875,133.8193,'kotohira','관광',[],0,'사전 예약 · 가족 체험으로 인기','nakano udon school 中野うどん学校 우동 만들기 체험'],
+ ['marugame-castle','마루가메성',34.2860,133.8001,'marugame','관광',[],0,'JR 마루가메역 도보 약 10분','marugame castle 丸亀城 돌담 성'],
+ ['ikkaku-honten','호네쓰키도리 잇카쿠 마루가메 본점',34.2921,133.8051,'marugame','맛집',[],0,'JR 마루가메역 도보 약 5분','ikkaku honten 一鶴 本店 닭다리 원조'],
+ ['zentsuji','젠쓰지 (구카이 탄생지)',34.2244,133.7738,'zentsuji','관광',[],0,'JR 젠쓰지역에서 도보 약 20분 또는 택시','zentsuji temple 善通寺 절 오헨로'],
+ ['chichibugahama','치치부가하마 (일본의 우유니)',34.1883,133.6468,'mitoyo','관광',[],0,'해 질 녘·간조·바람 없는 날 반영 사진 · 렌터카 추천','chichibugahama 父母ヶ浜 우유니 노을 반영'],
+ ['takaya','다카야 신사 (하늘의 도리이)',34.1523,133.6499,'mitoyo','관광',[],0,'렌터카 추천 · 정상 근처 주차 후 도보','takaya shrine 高屋神社 天空の鳥居 하늘 도리이'],
+ ['yamagoe','야마고에 우동 (가마타마 원조)',34.2257,133.9283,'ayagawa','맛집',[],0,'다카마쓰 공항에서 차로 약 15분','yamagoe udon 山越うどん 가마타마 우동'],
+ ['manno','국영 사누키 만노 공원',34.1661,133.8847,'manno','관광',[],0,'겨울 일루미네이션 행사 기간 확인','manno park まんのう公園 일루미네이션'],
+];
+const TAKA_ROUTES = {
+ 'airport|takamatsu':[{k:'bus',d:'공항 리무진 버스 (다카마쓰 공항 ↔ 가와라마치 ↔ JR 다카마쓰역)',m:45,n:'비행기 도착 시간에 맞춰 운행 · 요금은 탈 때 확인'},{k:'taxi',d:'택시',m:30},{k:'car',d:'렌터카 (공항에서 빌리기)',m:30}],
+ 'airport|ayagawa':[{k:'car',d:'렌터카',m:15},{k:'taxi',d:'택시',m:15}],
+ 'airport|kotohira':[{k:'bus',d:'공항 ↔ 고토히라 리무진 버스 (운행일·시간 확인)',m:45},{k:'car',d:'렌터카',m:35}],
+ 'airport|yashima':[{k:'bus',d:'공항 리무진 → 가와라마치에서 고토덴 시도선 환승 → 야시마역',m:80},{k:'car',d:'렌터카',m:40}],
+ 'airport|marugame':[{k:'car',d:'렌터카',m:35},{k:'bus',d:'공항 리무진으로 다카마쓰역 → JR 요산선',m:90}],
+ 'airport|mitoyo':[{k:'car',d:'렌터카',m:50}],
+ 'airport|manno':[{k:'car',d:'렌터카',m:30}],
+ 'takamatsu|yashima':[{k:'jr',d:'고토덴 시도선 가와라마치역 → 고토덴 야시마역 (약 15분)',m:25,n:'야시마역에서 산 정상 셔틀버스 약 10분'},{k:'jr',d:'JR 고토쿠선 다카마쓰역 → 야시마역 (약 15분)',m:25},{k:'taxi',d:'택시 (산 정상까지)',m:25}],
+ 'kotohira|takamatsu':[{k:'jr',d:'고토덴 고토히라선 (다카마쓰칫코역·가와라마치역 ↔ 고토덴 고토히라역, 약 1시간)',m:62,n:'IruCa 카드나 1일 승차권 사용 가능'},{k:'jr',d:'JR 도산선 특급 (다카마쓰역 ↔ 고토히라역, 약 35분)',m:40},{k:'car',d:'렌터카',m:50}],
+ 'marugame|takamatsu':[{k:'jr',d:'JR 요산선 (다카마쓰역 ↔ 마루가메역, 약 25분)',m:28},{k:'car',d:'렌터카',m:40}],
+ 'takamatsu|zentsuji':[{k:'jr',d:'JR 요산선·도산선 (다카마쓰역 ↔ 젠쓰지역, 약 35분)',m:40},{k:'car',d:'렌터카',m:50}],
+ 'mitoyo|takamatsu':[{k:'car',d:'렌터카 (치치부가하마·다카야 신사는 차가 편해요)',m:60},{k:'jr',d:'JR 요산선 다카마쓰역 → 다쿠마·간온지역, 이후 택시',m:80}],
+ 'ayagawa|takamatsu':[{k:'car',d:'렌터카',m:35},{k:'taxi',d:'택시',m:35}],
+ 'manno|takamatsu':[{k:'car',d:'렌터카',m:55}],
+ 'kotohira|marugame':[{k:'jr',d:'JR 도산선 (마루가메역 ↔ 고토히라역, 약 25분)',m:28},{k:'car',d:'렌터카',m:30}],
+ 'kotohira|zentsuji':[{k:'jr',d:'JR 도산선 (젠쓰지역 ↔ 고토히라역, 약 10분)',m:15},{k:'car',d:'렌터카',m:15}],
+ 'marugame|zentsuji':[{k:'jr',d:'JR (마루가메역 ↔ 젠쓰지역, 약 15분)',m:18},{k:'car',d:'렌터카',m:20}],
+ 'kotohira|manno':[{k:'car',d:'렌터카',m:15}],
+ 'kotohira|mitoyo':[{k:'car',d:'렌터카',m:40}],
+ 'marugame|mitoyo':[{k:'car',d:'렌터카',m:35}],
+ 'mitoyo|zentsuji':[{k:'car',d:'렌터카',m:30}],
+ 'naoshima|takamatsu':[{k:'ferry',d:'시코쿠기선 페리 (다카마쓰항 ↔ 나오시마 미야노우라항, 약 50분)',m:50,n:'고속선은 약 30분 · 편수가 적으니 시간표 꼭 확인'}],
+ 'shodoshima|takamatsu':[{k:'ferry',d:'페리 (다카마쓰항 ↔ 쇼도시마 도노쇼항, 약 60분)',m:60,n:'고속선은 약 35분 · 차를 싣고 갈 수도 있어요'}],
+ 'megijima|takamatsu':[{k:'ferry',d:'메기지마 페리 (다카마쓰항 ↔ 메기지마, 약 20분)',m:20}],
+ 'takamatsu|teshima':[{k:'ferry',d:'고속선 (다카마쓰항 ↔ 데시마 이에우라항, 약 35분)',m:35,n:'편수가 적어요 · 시간표 확인'}],
+ 'naoshima|teshima':[{k:'ferry',d:'고속선 (나오시마 ↔ 데시마, 약 20분)',m:20,n:'편수가 적어요'}],
+ 'shodoshima|teshima':[{k:'ferry',d:'페리 (데시마 ↔ 쇼도시마 도노쇼항, 약 30분)',m:30}],
+};
+const TAKA_ISLANDS = {naoshima:50, teshima:35, shodoshima:60, megijima:20};
+const TAKA_COURSES=[
+ {id:'tk-arrival',t:'도착일: 공항 → 다카마쓰 시내 산책',tags:['도착일 추천','시내','가볍게'],start:'',d:'공항 리무진으로 다카마쓰역까지 온 뒤 숙소에 짐을 맡기고, 성터 공원과 항구 쪽을 가볍게 걸어요.',
+  s:[['tk-st',30,'숙소에 짐 맡기기'],['tamamo',50,'성 해자에서 도미 먹이주기'],['kitahama',60,'창고 카페'],['lighthouse',30,'해 질 녘 빨간 등대'],['ikkaku-tk',75,'호네쓰키도리 저녁']]},
+ {id:'tk-city',t:'다카마쓰 시내 하루 (리쓰린 공원 + 우동)',tags:['하루','시내','부모님 추천'],start:'08:00',d:'가마버터 우동으로 아침 → 리쓰린 공원 (와센 뱃놀이는 승선권부터 사기) → 상점가 쇼핑 → 항구 노을.',
+  s:[['bakaichidai',40,'가마버터 우동 아침'],['ritsurin',120,'와센 승선권 먼저 사기 · 말차 체험'],['marugamemachi',90,'점심·쇼핑'],['tamamo',50,''],['lighthouse',30,'노을'],['ikkaku-tk',75,'저녁']]},
+ {id:'tk-naoshima',t:'나오시마 예술섬 하루',tags:['섬','하루','미술관'],start:'08:00',d:'다카마쓰항에서 페리로 약 50분. 지추 미술관은 온라인 시간 지정 예약이 필수예요. 섬 안은 마을버스·자전거로 이동해요.',
+  s:[['port',20,'페리 표 사기'],['naoshima-port',10,''],['red-pumpkin',20,'빨간 호박 사진'],['chichu',90,'예약 시간 맞추기'],['benesse',90,''],['yellow-pumpkin',20,'노란 호박 사진'],['iloveyu',45,'목욕탕 (수건 대여)']]},
+ {id:'tk-shodoshima',t:'쇼도시마 올리브섬 하루',tags:['섬','하루','렌터카 추천'],start:'08:30',d:'페리로 약 1시간. 섬이 커서 렌터카나 정기관광버스가 편해요. 엔젤 로드는 썰물 시각에 맞춰 가세요.',
+  s:[['port',20,''],['tonosho',10,'렌터카·버스'],['olive-park',90,'빗자루 사진'],['kankakei',90,'로프웨이'],['angel-road',40,'간조 시각 확인']]},
+ {id:'tk-kotohira',t:'고토히라궁 + 우동 만들기',tags:['하루','근교','가족 체험'],start:'09:00',d:'고토덴으로 약 1시간. 우동학교에서 직접 만든 우동으로 점심을 먹고, 785계단을 올라 곤피라상 본궁까지.',
+  s:[['kotoden-chikko',10,'고토덴 탑승'],['kotohira-st',5,''],['nakano-udon',90,'우동 만들기 체험 (예약)'],['kotohiragu',150,'본궁까지 785계단'],['marugame-castle',50,'돌아오는 길에'],['ikkaku-honten',60,'원조 호네쓰키도리']]},
+ {id:'tk-yashima',t:'야시마 반나절',tags:['반나절','전망','야경'],start:'13:00',d:'고토덴으로 약 15분. 민가 박물관 시코쿠무라를 본 뒤 산 정상에서 세토 내해 전망과 야경.',
+  s:[['shikokumura',90,''],['yashima',60,'야시마지·야시마루 전망'],['yashima-aq',60,'수족관']]},
+ {id:'tk-west',t:'서쪽 드라이브: 하늘의 도리이 + 일본의 우유니',tags:['렌터카','노을','인생샷'],start:'11:00',d:'렌터카로 다녀오는 코스. 가마타마 우동 → 하늘의 도리이 → 해 질 녘 치치부가하마 반영 사진.',
+  s:[['yamagoe',40,'가마타마 우동'],['takaya',60,'하늘의 도리이'],['chichibugahama',90,'간조·노을 시각 맞추기']]},
+ {id:'tk-leave',t:'출국일 오전 (오후 비행기일 때)',tags:['출국일'],start:'08:00',d:'우동 아침 → 상점가 기념품 → 공항. 공항 1층 면세 확인 키오스크를 잊지 마세요.',
+  s:[['bakaichidai',40,'마지막 우동'],['marugamemachi',60,'기념품']]},
+];
+const TAKA_CLIMATE=[[9.4,1.4],[10.0,1.5],[13.6,4.2],[19.3,9.0],[24.1,14.1],[27.2,18.7],[31.3,23.0],[32.6,24.0],[28.6,20.3],[23.2,14.1],[17.3,8.4],[11.9,3.6]];
+const TAKA_SHOP_CATS=[['local','🍜 가가와 명물'],['air','✈️ 공항 한정·신상'],['sweet','🍰 과자'],['drug','💊 드럭스토어'],['cos','💄 화장품']];
+const TAKA_SHOP_ITEMS=[
+ ['udon-han','local','사누키 반생 우동','半生讃岐うどん','','airport','상온 보관이 길어서 선물용 1순위. 쯔유가 100ml 넘는 세트는 위탁 수하물로',1,'선물 1순위'],
+ ['sakaeda','local','사카에다 우동 BOX','さか枝うどんBOX','4인분 1,200엔','airport','노포 우동집 면 + 쯔유 세트. 집에서 현지 맛 그대로',1,'공항 추천'],
+ ['olive-oil','local','이노우에 세이코엔 완숙 올리브오일','井上誠耕園 完熟オリーブオイル','64g 708엔','airport','쇼도시마 올리브. 빵에 찍어 먹기 좋아요',1,''],
+ ['taberu-olive','local','먹는 올리브오일','食べるオリーブオイル','','olive-park','‘가가와다움이 느껴지는 기념품’ 순위 2위 (2026 조사)',0,''],
+ ['wasanbon','local','와산본','和三盆','','marugamemachi','가가와 전통 설탕 과자. 차와 잘 어울려요',0,''],
+ ['shoyumame','local','쇼유마메','しょうゆ豆','','marugamemachi','누에콩 간장조림. 가가와 향토 음식',0,''],
+ ['iriko','local','바나나칩과 이부키지마 멸치','バナナチップと伊吹の小魚','700엔','airport','이부키지마 이리코 + 바나나칩 안주',0,''],
+ ['honetsuki-pack','local','사누키 호네쓰키도리 (진공팩)','さぬき骨付鶏','1,290엔','airport','마늘 듬뿍 닭다리 구이. 고기 가공품이라 한국에 가져올 수 없어요 → 현지에서 먹기',0,'반입 불가'],
+ ['shio-lemon','air','세토노미야코 타르트 ‘시오토 레몬’','瀬戸の都 タルトケーキ“しおと檸檬”','5개 780엔','airport','2026년 7월 출시 신상. 세토우치 레몬 + 나오시마 천일염 + 커스터드',1,'2026 신상'],
+ ['blue-purin','air','세토우치 블루 푸딩','瀬戸内ブループリン','480엔','airport','라무네 젤리 + 복숭아 주스볼. 다카마쓰 공항 한정',1,'공항 한정'],
+ ['yadon','air','야돈 싯포테토','ヤドンのしっぽてと','297엔','airport','멸치 육수맛 감자 스낵. 가가와 홍보 포켓몬 야돈 패키지라 아이들 선물로 좋아요',1,'아이 선물'],
+ ['orange-cake','air','세토우치 호준 오렌지 케이크','瀬戸内芳醇オレンジケーキ','1개 389엔','airport','가가와산 오렌지 구움과자',0,''],
+ ['rose-wasanbon','sweet','장미 와산본','薔薇の和三盆','432엔','airport','장미 모양 와산본. 작고 가벼워서 나눠 주기 좋아요',1,''],
+ ['kamado','sweet','메이부쓰 가마도','名物かまど','9개 약 1,026엔','airport','노른자 앙금 만주. 가가와 대표 과자',0,''],
+ ['onmai','sweet','사누키 온마이 밀크쓰쓰미','讃岐おんまい ミルクつつみ','5개 702엔','airport','와산본 + 희소당 밀크 앙금 만주',0,''],
+ ['kawara','sweet','가와라 센베이','瓦せんべい','','marugamemachi','기와 모양 단단한 전병. 다카마쓰 전통 과자',0,''],
+ ['debu-purin','sweet','데부노모토 푸딩','でぶのもとぷりん','','','‘보기에 귀여운 가가와 기념품’ 순위 2위 (2026 조사)',0,''],
+ ['arinamin','drug','아리나민 EX 플러스','アリナミンEXプラス','약 5,400엔(대용량)','marugamemachi','어깨·눈 피로 영양제. 부모님 선물 단골',0,''],
+ ['pabron','drug','파브론 골드 A','パブロンゴールドA','약 1,900엔','marugamemachi','일본 국민 감기약',0,''],
+ ['eve','drug','이브 A정','イブA錠','','marugamemachi','두통·생리통 진통제',0,''],
+ ['kyusoku','drug','휴족시간','休足時間','','marugamemachi','많이 걸은 날 밤 다리에 붙이는 쿨링 시트',0,''],
+ ['anua','cos','Anua PDRN 히알루론산 100 세럼','Anua PDRN ヒアルロン酸100セラム','','marugamemachi','돈키 코스메 어워드 2026AW 1위',0,''],
+ ['kome-pack','cos','케아나나데시코 쌀 팩','毛穴撫子 お米のパック','','marugamemachi','외국인 관광객 인기 1위 (돈키 2026AW)',0,''],
+ ['bioreuv','cos','비오레 UV 아쿠아리치','ビオレUV アクアリッチ','','marugamemachi','가벼운 일본 선크림',0,''],
+];
+const TAKA_SHOP_STORES=['marugamemachi','mitsukoshi','hyogomachi','yumetown','aeon','olive-park','airport'];
+const TAKA_OUTLINE=[];
+
+const TAKA_CHECK=[
+ ['서류·돈','여권'],['서류·돈','항공권 e-티켓'],['서류·돈','숙소 예약 확인서'],['서류·돈','엔화 현금 (시골·섬은 현금만 받는 곳이 많아요)'],['서류·돈','하나 트래블로그 카드 (엔화 충전 확인)'],['서류·돈','Visit Japan Web 등록 (입국·세관 QR)'],['서류·돈','여행자 보험'],['서류·돈','국제운전면허증 (렌터카 탈 때)'],
+ ['예약','항공권'],['예약','숙소'],['예약','렌터카 (쇼도시마·서쪽 지역)'],['예약','페리 시간표 확인 (나오시마·쇼도시마)'],['예약','지추 미술관 등 미술관 시간지정 예약'],['예약','인기 우동집·식당 확인 (점심만 하는 곳 많음)'],
+ ['옷·신발','계절에 맞는 겉옷'],['옷·신발','편한 운동화 (고토히라 계단 785단)'],['옷·신발','섬 바닷바람 막을 바람막이'],
+ ['전자기기','휴대폰 충전기'],['전자기기','보조배터리 (기내 반입)'],['전자기기','돼지코 (일본 A타입)'],['전자기기','eSIM / 포켓 와이파이'],
+ ['세면·상비약','상비약 (멀미약: 페리)'],['세면·상비약','개인 세면도구'],
+ ['가족','어르신 상비약·복용약'],['가족','아이 간식·물티슈'],['가족','가족 단체 사진 계획'],
+ ['쇼핑','에코백·접이식 캐리어'],['기타','IruCa 교통카드 또는 Suica 앱 (고토덴)']
+];
+const TAKA_CHECK_CATS=['서류·돈','예약','옷·신발','전자기기','세면·상비약','가족','쇼핑','기타'];
+const SCENE_SAPPORO_HTML=(document.getElementById('sceneSvg')||{}).innerHTML||'';
+const SCENE_TAKA='<rect width="400" height="220" fill="#1d3b63"/><circle cx="320" cy="60" r="22" fill="#ffd27a" opacity=".9"/><path d="M0 150 Q60 118 120 146 Q170 122 220 148 L220 180 L0 180Z" fill="#2c5a52"/><path d="M230 160 Q290 128 350 156 Q380 146 400 152 L400 180 L230 180Z" fill="#335f57"/><rect y="160" width="400" height="60" fill="#235c88"/><g stroke="#9cc7e6" stroke-width="2" opacity=".5"><path d="M20 182 h40"/><path d="M120 194 h60"/><path d="M260 186 h50"/><path d="M330 202 h40"/></g><g transform="translate(60,108)"><rect x="0" y="28" width="56" height="24" fill="#f4efe4"/><rect x="8" y="12" width="40" height="16" fill="#f4efe4"/><path d="M-6 30 L28 16 L62 30Z" fill="#2b2b2b"/><path d="M2 14 L28 0 L54 14Z" fill="#2b2b2b"/></g><g transform="translate(250,168)"><path d="M0 0 h56 l-8 12 h-40z" fill="#fff"/><rect x="14" y="-10" width="22" height="10" fill="#fff"/><rect x="20" y="-18" width="4" height="8" fill="#e85d5d"/></g>';
+const SCENE_GENERIC='<rect width="400" height="220" fill="#1f3355"/><circle cx="80" cy="60" r="18" fill="#ffe08a" opacity=".85"/><path d="M0 170 L80 110 L150 160 L230 96 L320 158 L400 120 L400 220 L0 220Z" fill="#2e4a74"/><path d="M0 190 L120 150 L240 186 L400 160 L400 220 L0 220Z" fill="#3b5d8c"/>';
+function applyRegion(){
+  const R=REGION;
+  if(R==='sapporo'){
+    AREAS=SAPPORO_AREAS; PLACES=rowsToPlaces(SAPPORO_ROWS); ROUTES=SAPPORO_ROUTES; COURSES=SAPPORO_COURSES; PLAN_PRESET=SAPPORO_PRESET;
+    SHOP_CATS=SAPPORO_SHOP_CATS; SHOP_ITEMS=SAPPORO_SHOP_ITEMS; SHOP_STORES=SAPPORO_SHOP_STORES; CLIMATE=SAPPORO_CLIMATE; BASEMAPS=SAPPORO_BASEMAPS;
+    OUTLINE=SAPPORO_OUTLINE; RAIL=SAPPORO_RAIL; TOWNS=SAPPORO_TOWNS; FLIGHT_TABLE=SAPPORO_FLIGHTS; DEFAULT_CHECK=SAPPORO_CHECK; CHECK_CATS=SAPPORO_CHECK_CATS; ISLANDS={};
+    GEO={lat:43.06,lng:141.35,vb:'139.3,45.6,145.9,41.3',suffix:' 札幌',re:/札幌|삿포로|sapporo/i,box:[41,46,139,146]};
+  } else if(R==='takamatsu'){
+    AREAS=TAKA_AREAS; PLACES=rowsToPlaces(TAKA_ROWS); ROUTES=TAKA_ROUTES; COURSES=TAKA_COURSES; PLAN_PRESET={};
+    SHOP_CATS=TAKA_SHOP_CATS; SHOP_ITEMS=TAKA_SHOP_ITEMS; SHOP_STORES=TAKA_SHOP_STORES; CLIMATE=TAKA_CLIMATE; BASEMAPS=[];
+    OUTLINE=TAKA_OUTLINE; RAIL=[]; TOWNS=[]; FLIGHT_TABLE={}; DEFAULT_CHECK=TAKA_CHECK; CHECK_CATS=TAKA_CHECK_CATS; ISLANDS=TAKA_ISLANDS;
+    GEO={lat:34.34,lng:134.05,vb:'133.4,34.7,134.6,33.9',suffix:' 香川',re:/香川|高松|다카마쓰|가가와|takamatsu|kagawa/i,box:[33.9,34.7,133.4,134.6]};
+  } else {
+    const la=Number(TRIP.lat)||35.68, ln=Number(TRIP.lng)||139.76;
+    AREAS={other:TRIP.short||'여행지'}; PLACES=[]; ROUTES={}; COURSES=[]; PLAN_PRESET={};
+    SHOP_CATS=[]; SHOP_ITEMS=[]; SHOP_STORES=[]; CLIMATE=[]; BASEMAPS=[]; OUTLINE=[]; RAIL=[]; TOWNS=[]; FLIGHT_TABLE={}; ISLANDS={};
+    DEFAULT_CHECK=TAKA_CHECK.filter(([c])=>c!=='가족'); CHECK_CATS=TAKA_CHECK_CATS;
+    GEO={lat:la,lng:ln,vb:(ln-1)+','+(la+1)+','+(ln+1)+','+(la-1),suffix:'',re:/$^/,box:[la-1.5,la+1.5,ln-1.5,ln+1.5]};
+  }
+  AIRPORT=PLACES.find(p=>p.id==='airport')||null;
+  MODES.jr.l=R==='sapporo'?'JR 열차':'JR·전철';
+  const sv=document.getElementById('sceneSvg'); if(sv) sv.innerHTML=R==='sapporo'?SCENE_SAPPORO_HTML:R==='takamatsu'?SCENE_TAKA:SCENE_GENERIC;
+}
+function renderTripTabs(){
+  const el=document.getElementById('tripTabs'); if(!el) return;
+  const canAdd=state.isOwner&&!state.readOnly&&!VIEWER;
+  const vis=tripList().filter(t=>canReadTrip(t.id));
+  el.style.display=(FB&&vis.length<2&&!canAdd)?'none':'';
+  el.innerHTML=vis.map(t=>`<button class="tt${t.id===TRIP_ID?' on':''}" data-trip="${esc(t.id)}">${esc(t.emoji||'✈️')} ${esc(t.short||t.name)}</button>`).join('')+(canAdd?'<button class="tt add" data-trip-add>＋ 여행 추가</button>':'');
+}
+let SUB_GEN=0, UNSUBS=[];
+function stopSubs(){ SUB_GEN++; for(const u of UNSUBS){ try{ typeof u==='function'&&u() }catch(e){} } UNSUBS=[]; }
+async function switchTrip(id){
+  if(id===TRIP_ID||!findTrip(id)) return;
+  stopSubs();
+  TRIP_ID=id; TRIP=findTrip(id); REGION=TRIP.region||'generic'; sLS('cur',id);
+  try{ const u=new URL(location.href); u.searchParams.set('trip',id); history.replaceState(null,'',u.toString()); }catch(e){}
+  applyRegion();
+  state.settings={}; state.stops=[]; state.expenses=[]; state.checklist=[]; state.places=[]; state.day=1; state.shopCat=null; state.editingExpense=null;
+  if(state.tab==='mj') state.tab='plan';
+  if(state.mode==='local'||!DB) loadLocal();
+  if(FB&&fb){ DB=fbWrap(fb.fs); lastReadable=null; watchTripMember(); applyRole(); }
+  else if(VIEWER){ await loadSnapshot(true); }
+  else if(DB){ DB=tripDB(RAW_DB); subscribeAll(); }
+  renderFresh=true; render(); window.scrollTo({top:0});
+}
+/* 여행 목록 (직접 추가한 여행) */
+function mergeReg(obj){ if(!obj||typeof obj!=='object') return; let ch=false; for(const [k,v] of Object.entries(obj)){ if(v&&v.id&&!TRIP_BUILTIN[k]&&JSON.stringify(TRIP_REG[k])!==JSON.stringify(v)){TRIP_REG[k]=v;ch=true} } for(const k of Object.keys(TRIP_REG)) if(!obj[k]){delete TRIP_REG[k];ch=true} if(ch){sLS('reg',TRIP_REG);if(FB&&fb)watchAccess();renderTripTabs()} }
+function regRef(){ return FB&&fb?fb.fs.doc('meta/trips'):(RAW_DB?RAW_DB.doc('trip/registry'):null) }
+function watchRegistry(){ const r=regRef(); if(!r) return; try{ r.onSnapshot(s=>{ if(s.exists) mergeReg((s.data()||{}).list||{}); },()=>{}); }catch(e){} }
+async function saveRegistry(){ sLS('reg',TRIP_REG); const r=regRef(); if(!r) return; try{ await r.set({list:TRIP_REG,updatedAt:Date.now()}); }catch(e){ toast('여행 목록 저장 실패: '+(e.code||e.message)); } }
+function openTripAdd(){
+  $('#modalRoot').innerHTML=`<div class="modal" data-modal-bg><div class="sheet"><h2 style="margin-top:0">＋ 새 여행 추가</h2>
+    <div class="field"><label>여행 이름</label><input type="text" id="ntName" placeholder="예: 오사카 친구 여행"></div>
+    <div class="row"><div class="field" style="width:80px"><label>이모지</label><input type="text" id="ntEmoji" value="✈️" maxlength="4"></div>
+    <div class="field grow"><label>여행지 (도시 이름)</label><input type="text" id="ntDest" placeholder="예: 오사카 / 大阪 / Osaka"></div></div>
+    <p class="muted" style="margin-top:0">일정·가계부·체크리스트는 여행마다 따로 저장돼요. 추천 장소·쇼핑 목록은 비어 있으니 Claude에게 조사해 달라고 하면 채워 줄게요.</p>
+    <div class="row"><button class="btn" data-trip-add-save>추가하기</button><button class="btn sec" data-modal-close>취소</button></div></div></div>`;
+}
+async function tripAddSave(){
+  const name=$('#ntName').value.trim(), emoji=$('#ntEmoji').value.trim()||'✈️', dest=$('#ntDest').value.trim();
+  if(!name||!dest) return toast('이름과 여행지를 넣어 주세요');
+  let lat=null,lng=null; const keep=GEO; GEO={...GEO,vb:'122,46,154,24',suffix:'',re:/$^/,box:[20,50,120,155]};
+  try{ const r=await geoSearch(dest); if(r&&r[0]){lat=r[0].lat;lng=r[0].lng} }catch(e){} GEO=keep;
+  if(lat==null){ if(!(await confirmBox2('여행지 위치를 못 찾았어요. 지도 중심 없이 추가할까요?','추가'))) return; }
+  const id='t'+Date.now().toString(36);
+  TRIP_REG[id]={id,name,short:dest.split(/[ ,]/)[0]||name,emoji,region:'generic',lat,lng,createdAt:Date.now()};
+  await saveRegistry(); closeModal(); renderTripTabs(); await switchTrip(id); toast(`“${name}”을(를) 만들었어요. 설정 탭에서 날짜를 넣어 주세요`);
+}
+
 const LINES = {N:{n:'난보쿠선',c:'#1f9d63'},T:{n:'도자이선',c:'#e8871e'},H:{n:'도호선',c:'#2a6fdb'}};
 const STATIONS = {
   sapporo:{n:'삿포로역',l:['N','H'],p:[43.0686,141.3507]},
@@ -231,13 +471,13 @@ const STATIONS = {
   kanjo:{n:'칸조도리히가시역',l:['H'],p:[43.0855,141.3770]},
   sakaemachi:{n:'사카에마치역',l:['H'],p:[43.1100,141.3680]},
 };
-const AREAS = {
+const SAPPORO_AREAS = {
   sapporo:'삿포로 시내', otaru:'오타루', airport:'신치토세 공항', jozankei:'조잔케이', yoichi:'요이치',
   shikotsu:'시코츠호', noboribetsu:'노보리베츠', toya:'도야호', asahikawa:'아사히카와', biei:'비에이',
   furano:'후라노', niseko:'니세코', hakodate:'하코다테', kitahiroshima:'기타히로시마', teine:'테이네', other:'기타 지역'
 };
 // [id, 이름, 위도, 경도, 지역, 분류, 역키[], 노면전차여부, 접근 힌트, 검색 키워드]
-const PLACE_ROWS = [
+const SAPPORO_ROWS = [
  ['sapporo-st','삿포로역',43.0687,141.3508,'sapporo','교통',['sapporo'],0,'','sapporo station 札幌駅 JR'],
  ['odori','오도리 공원',43.0605,141.3484,'sapporo','관광',['odori'],1,'','odori park 大通公園 눈축제 일루미네이션'],
  ['tvtower','삿포로 TV타워',43.0611,141.3564,'sapporo','관광',['odori'],1,'','tv tower テレビ塔'],
@@ -340,10 +580,10 @@ const PLACE_ROWS = [
  ['teine','삿포로 테이네 스키장',43.0758,141.1960,'teine','관광',[],0,'JR 테이네역에서 버스, 겨울엔 스키 셔틀','sapporo teine ski 手稲'],
 ];
 const VIA = {hitsujigaoka:'fukuzumi', okurayama:'maruyama', moerenuma:'kanjo'};
-const PLACES = PLACE_ROWS.map(r=>({id:r[0],name:r[1],lat:r[2],lng:r[3],area:r[4],cat:r[5],st:r[6],tr:!!r[7],h:r[8],k:r[9],builtin:true}));
+function rowsToPlaces(rows){return rows.map(r=>({id:r[0],name:r[1],lat:r[2],lng:r[3],area:r[4],cat:r[5],st:r[6],tr:!!r[7],h:r[8],k:r[9],builtin:true}))}
 
 /* 지역 간 대표 이동 방법 (시간은 대략적인 값) */
-const ROUTES = {
+const SAPPORO_ROUTES = {
  'otaru|sapporo':[{k:'jr',d:'JR 쾌속 에어포트·보통열차 (삿포로역 ↔ 오타루역)',m:40,n:'바다 풍경은 오타루행 기준 오른쪽 창가'},{k:'bus',d:'고속버스 오타루호 (삿포로역 앞 버스터미널)',m:60}],
  'airport|sapporo':[{k:'jr',d:'JR 쾌속 에어포트 (신치토세공항역 ↔ 삿포로역)',m:40,n:'지정석 u시트를 쓰면 짐이 많아도 편해요'},{k:'bus',d:'공항 연락버스 (스스키노·오도리 호텔 앞 경유)',m:75}],
  'airport|otaru':[{k:'jr',d:'JR 쾌속 에어포트 오타루 직통편 (일부 열차)',m:80,n:'직통이 아니면 삿포로역에서 갈아타요'}],
@@ -376,9 +616,10 @@ const MODES = {
   taxi:{l:'택시',i:'🚕',c:'var(--taxi)',g:'driving'},
   car:{l:'렌터카',i:'🚗',c:'var(--car)',g:'driving'},
   tour:{l:'투어 버스',i:'🚐',c:'#0e9aa7',g:'driving'},
+  ferry:{l:'페리',i:'⛴',c:'#0b7fab',g:'transit'},
   none:{l:'이동 없음',i:'·',c:'#ccc',g:'walking'},
 };
-const MODE_HEX = {walk:'#7c879c',subway:'#2a6fdb',tram:'#1f9d63',jr:'#d7263d',bus:'#e8871e',taxi:'#c9a400',car:'#7b4fd6',tour:'#0e9aa7',none:'#cccccc'};
+const MODE_HEX = {walk:'#7c879c',subway:'#2a6fdb',tram:'#1f9d63',jr:'#d7263d',bus:'#e8871e',taxi:'#c9a400',car:'#7b4fd6',tour:'#0e9aa7',ferry:'#0b7fab',none:'#cccccc'};
 
 /* =========================================================
    2. 거리·교통수단 계산
@@ -440,7 +681,12 @@ function recommend(a,b){
   return r;
 }
 function recommendBase(a,b){
-  const d=haversine(a,b), rk=roadKm(d), winter=isWinter();
+  const r=recommendBase0(a,b); const aA=a&&a.area, bA=b&&b.area;
+  if(r&&r.opts&&aA!==bA&&(ISLANDS[aA]!=null||ISLANDS[bA]!=null)) r.opts=r.opts.filter(o=>!['car','taxi','walk','bus','jr','subway'].includes(o.k)||o.k==='ferry');
+  return r;
+}
+function recommendBase0(a,b){
+  const d=haversine(a,b), rk=roadKm(d), winter=isWinter()&&REGION==='sapporo';
   const walkSpeed = winter?3.6:4.4, walkLim = winter?0.9:1.2;
   const walkMin = rk/walkSpeed*60;
   const opts=[];
@@ -488,7 +734,13 @@ function recommendBase(a,b){
         opts.push(opt('walk',walkMin,0,aA==='otaru'?'운하·거리 구경하며 걷기 좋아요':'걸어서 이동',snow));
         if(d>0.8) opts.push(opt('taxi',rk/24*60+4,taxiFare(rk),'택시'));
       } else {
-        const rural=['biei','furano','niseko','toya','shikotsu'].includes(aA);
+        const rural=['biei','furano','niseko','toya','shikotsu','mitoyo','ayagawa','manno','zentsuji'].includes(aA);
+        if(ISLAND_BUS[aA]){
+          opts.push(opt('bus',8+rk/18*60,null,ISLAND_BUS[aA],hintB));
+          if(aA==='shodoshima') opts.push(opt('car',rk/40*60,null,'렌터카'));
+          opts.push(opt('taxi',rk/26*60+4,taxiFare(rk),'택시 (대수가 적어요)'));
+          return {d,rk,opts};
+        }
         if(aA==='hakodate') opts.push(opt('tram',6+rk/14*60,null,'하코다테 시영 노면전차',hintB));
         if(rural){
           opts.push(opt('car',rk/40*60,null,winter?'렌터카 (눈길 운전 주의) 또는 투어버스':'렌터카',hintB));
@@ -513,6 +765,13 @@ function recommendBase(a,b){
     if(b.h) tail.push(`도착지: ${b.h}`);
     if(tail.length) opts[0].n=[opts[0].n,...tail].filter(Boolean).join(' · ');
     if(!opts.some(o=>o.k==='car') && rk>15) opts.push(opt('car',rk/50*60,null,'렌터카'));
+    return {d,rk,opts};
+  }
+  const isl=ISLANDS[aA]!=null?aA:(ISLANDS[bA]!=null?bA:null);
+  if(isl){
+    const other=isl===aA?bA:aA, land=ROUTES[[other,'takamatsu'].sort().join('|')];
+    const lm=other==='takamatsu'?10:(land?land[0].m:Math.round(rk/40*60));
+    opts.push(opt('ferry',ISLANDS[isl]+lm+20,null,`${AREAS[other]||'출발지'} → 다카마쓰항 → 페리 → ${AREAS[isl]}`,'페리 시간표를 먼저 정하고 나머지 일정을 맞추세요'));
     return {d,rk,opts};
   }
   // 알려진 노선이 없을 때: 거리 기준
@@ -549,7 +808,7 @@ async function placeFromLink(info,fallbackName){
 }
 /* ---- 플러스 코드(구글맵 장소 정보의 ⊕ 코드) 해석: 인터넷 없이 좌표 계산 ---- */
 const OLC_A='23456789CFGHJMPQRVWX';
-const OLC_REF=[[/비에이|美瑛|biei/i,43.5885,142.467],[/후라노|富良野|furano/i,43.342,142.383],[/아사히카와|旭川|asahikawa/i,43.7627,142.3586],[/오타루|小樽|otaru/i,43.1979,140.9937],[/치토세|千歳|chitose/i,42.82,141.65],[/노보리베츠|登別|noboribetsu/i,42.496,141.145],[/하코다테|函館|hakodate/i,41.7735,140.7265],[/니세코|ニセコ|niseko|俱知安|kutchan/i,42.862,140.699],[/도야|洞爺|toya/i,42.564,140.819],[/조잔케이|定山渓|jozankei/i,42.968,141.163],[/기타히로시마|北広島|kitahiroshima/i,42.985,141.56]];
+const OLC_REF=[[/나오시마|直島|naoshima/i,34.4564,133.9741],[/쇼도시마|小豆島|shodoshima/i,34.489,134.172],[/고토히라|琴平|kotohira/i,34.184,133.81],[/마루가메|丸亀|marugame/i,34.286,133.80],[/다카마쓰|高松|takamatsu|kagawa|香川/i,34.343,134.047],[/비에이|美瑛|biei/i,43.5885,142.467],[/후라노|富良野|furano/i,43.342,142.383],[/아사히카와|旭川|asahikawa/i,43.7627,142.3586],[/오타루|小樽|otaru/i,43.1979,140.9937],[/치토세|千歳|chitose/i,42.82,141.65],[/노보리베츠|登別|noboribetsu/i,42.496,141.145],[/하코다테|函館|hakodate/i,41.7735,140.7265],[/니세코|ニセコ|niseko|俱知安|kutchan/i,42.862,140.699],[/도야|洞爺|toya/i,42.564,140.819],[/조잔케이|定山渓|jozankei/i,42.968,141.163],[/기타히로시마|北広島|kitahiroshima/i,42.985,141.56]];
 function olcEncodePrefix(lat,lng,len){
   lat=Math.min(89.9999,Math.max(-90,lat))+90; lng=((lng+180)%360+360)%360;
   let r=20,out='';
@@ -568,7 +827,7 @@ function parsePlusCode(s){
   const m=String(s||'').match(/(?:^|[^0-9A-Z])([23456789CFGHJMPQRVWX]{2,8}\+[23456789CFGHJMPQRVWX]{0,7})(?![0-9A-Z])/i); if(!m) return null;
   let code=m[1].toUpperCase(); const sep=code.indexOf('+');
   if(sep<8){ // 짧은 코드: 근처 지명 기준으로 앞자리 채우기
-    let ref=[43.0618,141.3545]; for(const [re,la,ln] of OLC_REF){if(re.test(s)){ref=[la,ln];break}}
+    let ref=[GEO.lat,GEO.lng]; for(const [re,la,ln] of OLC_REF){if(re.test(s)){ref=[la,ln];break}}
     const pad=8-sep, res=Math.pow(20,2-pad/2), half=res/2;
     let c=olcDecode(olcEncodePrefix(ref[0],ref[1],pad)+code);
     if(ref[0]+half<c.lat) c.lat-=res; else if(ref[0]-half>c.lat) c.lat+=res;
@@ -595,9 +854,14 @@ const state = {
 };
 const TABS=['plan','course','mj','shop','route','money','check','info','setup'];
 if(!TABS.includes(state.tab)) state.tab='plan';
-let DB=null;
-function loadLS(k,def){try{const v=localStorage.getItem('sp_'+k);return v?JSON.parse(v):def}catch(e){return def}}
-function saveLS(k,v){try{localStorage.setItem('sp_'+k,JSON.stringify(v))}catch(e){}}
+let DB=null, RAW_DB=null;
+function tripDB(db){
+  if(!db||TRIP_ID==='sapporo') return db;
+  const id=TRIP_ID;
+  return {doc:p=>db.doc(p==='trip/settings'?'trip/'+id:p),collection:c=>db.collection(id+'_'+c)};
+}
+function loadLS(k,def){try{const v=localStorage.getItem(LSP()+k);return v?JSON.parse(v):def}catch(e){return def}}
+function saveLS(k,v){try{localStorage.setItem(LSP()+k,JSON.stringify(v))}catch(e){}}
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,8)}
 const COLLS=['stops','expenses','checklist','places'];
 function loadLocal(){
@@ -650,10 +914,11 @@ function setSync(cls,txt){const b=document.getElementById('syncBadge');b.classNa
 
 const VIEWER=!!window.__VIEWER__;
 const GH={owner:'vrkv786n2b-lang',repo:'sapporo-trip',branch:'main'};
-const PUBLIC_URL=`https://${GH.owner}.github.io/${GH.repo}/`;
+const PUBLIC_BASE=`https://${GH.owner}.github.io/${GH.repo}/`;
+function tripURL(){return PUBLIC_BASE+'?trip='+encodeURIComponent(TRIP_ID)}
 async function loadSnapshot(silent){
   try{
-    const r=await fetch('data.json?t='+Date.now(),{cache:'no-store'}); const j=await r.json();
+    const r=await fetch((TRIP_ID==='sapporo'?'data.json':'data-'+TRIP_ID+'.json')+'?t='+Date.now(),{cache:'no-store'}); const j=await r.json();
     state.settings=j.settings||{}; state.stops=j.stops||[]; state.checklist=j.checklist||[]; state.places=j.places||[]; state.fx=j.fx||{}; state.expenses=j.expenses||[]; state.hideTabs=j.hideTabs||['money','setup']; document.querySelectorAll('#tabs button').forEach(b=>b.style.display=state.hideTabs.includes(b.dataset.tab)?'none':'');
     setSync('on','보기 전용 · '+(j.updatedAt?fmtAt(j.updatedAt)+' 기준':'')); render();
   }catch(e){ if(!silent) setSync('off','일정을 불러오지 못했어요'); }
@@ -665,28 +930,26 @@ function buildSnapshot(){
 }
 let pubErr=null;
 function hashStr(t){let h=5381;for(let i=0;i<t.length;i++)h=((h<<5)+h+t.charCodeAt(i))|0;return String(h>>>0)+':'+t.length}
-const VIEWER_HEAD=['<link rel="manifest" href="manifest.webmanifest">','<link rel="icon" href="icon.svg" type="image/svg+xml">','<meta name="theme-color" content="#14213d">','<meta name="apple-mobile-web-app-capable" content="yes">','<meta name="mobile-web-app-capable" content="yes">','<meta name="apple-mobile-web-app-title" content="삿포로 여행">','<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">','<meta property="og:title" content="삿포로 여행 일정 (11/30~12/3)">','<meta property="og:description" content="일정·동선·지도·가계부·체크리스트를 앱처럼 보기">'].join('\n');
+const VIEWER_HEAD=['<link rel="manifest" href="manifest.webmanifest">','<link rel="icon" href="icon.svg" type="image/svg+xml">','<meta name="theme-color" content="#14213d">','<meta name="apple-mobile-web-app-capable" content="yes">','<meta name="mobile-web-app-capable" content="yes">','<meta name="apple-mobile-web-app-title" content="우리 여행">','<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">','<meta property="og:title" content="우리 여행 플래너">','<meta property="og:description" content="일정·동선·지도·가계부·체크리스트를 앱처럼 보기">'].join('\n');
 async function viewerHTML(){
   let t='', why=[];
   for(const u of ['index.html','./index.html','./',location.pathname,location.href]){
     try{ const r=await fetch(u,{cache:'no-store'}); if(!r.ok){why.push(u+':'+r.status);continue}
-      const x=await r.text(); if(x.includes('const VIEWER=')&&x.includes('<title>삿포로 여행 플래너</title>')){t=x;break} why.push(u+':내용다름('+x.length+')');
+      const x=await r.text(); if(x.includes('const VIEWER=')&&x.includes('<title>여행 플래너</title>')){t=x;break} why.push(u+':내용다름('+x.length+')');
     }catch(e){why.push(u+':'+(e&&e.message||e))}
   }
   if(!t) throw new Error('원본을 못 읽음 '+why.join(' | '));
-  t=t.replace('<title>삿포로 여행 플래너</title>','<title>삿포로 여행</title>\n'+VIEWER_HEAD);
+  t=t.replace('<title>여행 플래너</title>','<title>우리 여행</title>\n'+VIEWER_HEAD);
   const i=t.indexOf('<script>\n/* ===='); if(i<0) throw new Error('no script');
   return t.slice(0,i)+'<script>window.__FB__='+JSON.stringify(FB_CONF)+';</'+'script>\n'+t.slice(i);
 }
+function SNAP(){return TRIP_ID==='sapporo'?'data.json':'data-'+TRIP_ID+'.json'}
 async function publishSnapshot(){
   const btn=document.querySelector('[data-publish-public]'); if(btn){btn.disabled=true;btn.textContent='올리는 중…'}
   try{
     const mcp=window.claude&&await window.claude.use('mcp');
     if(!mcp) throw {code:'no_mcp'};
-    let sha='';
-    try{ const r=await mcp.callTool('github','get_file_contents',{owner:GH.owner,repo:GH.repo,path:'data.json',ref:'refs/heads/'+GH.branch}); const m=JSON.stringify(r).match(/"?sha"?\s*[:=]\s*\\?"?([0-9a-f]{40})/i)||JSON.stringify(r).match(/\b([0-9a-f]{40})\b/); if(m) sha=m[1]; }catch(e){}
-    const args={owner:GH.owner,repo:GH.repo,path:'data.json',branch:GH.branch,message:'일정 업데이트',content:JSON.stringify(buildSnapshot())}; if(sha) args.sha=sha;
-    await mcp.callTool('github','create_or_update_file',args);
+    // 일정 데이터는 더 이상 GitHub에 올리지 않아요 (승인된 사람만 Firebase에서 읽음)
     // 페이지 파일(index.html)도 바뀌었으면 같이 올리기
     try{
       const html=await viewerHTML(); const h=hashStr(html);
@@ -700,7 +963,7 @@ async function publishSnapshot(){
       pubErr='';
     }catch(e){ pubErr=String(e&&(e.message||e.code)||e).slice(0,300); console.warn('페이지 파일 업데이트 실패',e); }
     state.settings.publicAt=Date.now(); saveSettings({publicAt:Date.now()});
-    toast(pubErr?'일정은 올렸지만 페이지 파일은 못 올렸어요. 설정 탭에 이유를 적어 뒀어요':'공개 링크를 최신 일정으로 업데이트했어요 (1~2분 뒤 반영)');
+    toast(pubErr?'페이지 파일을 못 올렸어요. 설정 탭에 이유를 적어 뒀어요':'공개 링크 앱을 최신 버전으로 올렸어요 (1~2분 뒤 반영)');
   }catch(e){
     toast(e&&e.code==='no_mcp'?'여기서는 GitHub에 올릴 수 없어요. Claude 채팅에서 "공개 링크 업데이트해줘"라고 말해 주세요':'업데이트에 실패했어요. Claude 채팅에서 "공개 링크 업데이트해줘"라고 말해 주세요');
   }
@@ -719,11 +982,12 @@ async function maybeAutoTravelog(){
   tlApplying=true;
   try{
     const have=new Set(state.checklist.map(i=>i.text)); let o=Date.now(),n=0;
-    for(const [cat,t] of TRAVELOG_PREP){ if(have.has(t)) continue; await writeDoc('checklist',uid(),{cat,text:t,done:false,who:'',order:o++}); n++; }
+    for(const [cat,t] of tlPrep()){ if(have.has(t)) continue; await writeDoc('checklist',uid(),{cat,text:t,done:false,who:'',order:o++}); n++; }
     saveLS('tlPrep','v1'); if(n) toast(`준비물에 트래블로그 체크 ${n}개를 넣었어요`);
   }catch(e){} finally{ tlApplying=false; }
 }
 async function maybeAutoTour(){
+  if(TRIP_ID!=='sapporo') return;
   maybeAutoTravelog();
   if(tourApplying||state.readOnly) return;
   if(FB&&!(subLoaded.has('stops')&&subLoaded.has('settings'))) return;
@@ -751,19 +1015,19 @@ async function maybeAutoTour(){
 }
 const subLoaded=new Set();
 function subscribeAll(once){
-  once=once||(()=>{});
-  DB.doc('admin/fx').onSnapshot(s=>{ state.fx=s.exists?{...s.data()}:{}; render(); },()=>{});
-  DB.doc('trip/settings').onSnapshot(s=>{
+  once=once||(()=>{}); const G=SUB_GEN; const ok=()=>G===SUB_GEN; const keep=u=>{ if(typeof u==='function') UNSUBS.push(u); };
+  keep(DB.doc('admin/fx').onSnapshot(s=>{ if(!ok())return; state.fx=s.exists?{...s.data()}:{}; render(); },()=>{}));
+  keep(DB.doc('trip/settings').onSnapshot(s=>{ if(!ok())return;
     state.settings = {...(s.exists? s.data() : {}), ...(pendingSettings||{})};
     if(!s.metadata.fromCache){ once('settings'); subLoaded.add('settings'); maybeAutoTour(); }
     render();
-  },e=>{ once('settings'); });
+  },e=>{ once('settings'); }));
   for(const c of COLLS){
-    DB.collection(c).onSnapshot(q=>{
+    keep(DB.collection(c).onSnapshot(q=>{ if(!ok())return;
       state[c]=q.docs.map(d=>({...d.data(),id:d.id}));
       if(!q.metadata.fromCache){ once(c); subLoaded.add(c); if(c==='stops') maybeAutoTour(); if(c==='checklist') maybeAutoTravelog(); }
       render();
-    },e=>{ once(c); if(e&&e.code==='revoked') setSync('off','연결 끊김'); });
+    },e=>{ once(c); if(e&&e.code==='revoked') setSync('off','연결 끊김'); }));
   }
 }
 
@@ -772,14 +1036,50 @@ const FB=window.__FB__||null;
 const FB_CONF={apiKey:"AIzaSyC37Jy8uDjXMg0ukLkn9iGS3pzFzaYcfQo",authDomain:"sapporo-trip-7c748.firebaseapp.com",projectId:"sapporo-trip-7c748",storageBucket:"sapporo-trip-7c748.firebasestorage.app",messagingSenderId:"277571167250",appId:"1:277571167250:web:680951c6ffdf74bab824cb"};
 const FB_SDK='https://www.gstatic.com/firebasejs/10.12.2/';
 let fb=null;
-const fbState={user:null,ownerUid:null,ownerLoaded:false,member:null,memberLoaded:false,creating:false,members:[],membersUnsub:null};
+const fbState={access:{},tripMember:null,tripMembers:{},user:null,ownerUid:null,ownerLoaded:false,member:null,memberLoaded:false,creating:false,members:[],membersUnsub:null};
 function loadScript(src){return new Promise((res,rej)=>{const el=document.createElement('script');el.src=src;el.onload=res;el.onerror=()=>rej(new Error('load '+src));document.head.appendChild(el)})}
 function fbWrap(fs){
-  const base='trips/sapporo';
-  const mapDoc=p=>p==='trip/settings'?base:(p==='admin/fx'?base+'/fx/main':base+'/'+p);
+  const base='trips/'+TRIP_ID;
+  const mapDoc=p=>p==='trip/settings'?base:(p==='admin/fx'?'trips/sapporo/fx/main':base+'/'+p);
   return {doc:p=>fs.doc(mapDoc(p)),collection:c=>fs.collection(base+'/'+c)};
 }
-function fbApproved(){return !!(fbState.member&&fbState.member.status==='approved')}
+function canReadTrip(id){
+  if(!FB) return true;
+  if(state.isOwner) return true;
+  if(!fbState.user) return false;
+  if(id==='sapporo') return !!(fbState.member&&fbState.member.status==='approved');
+  return !!(fbState.access&&fbState.access[id]);
+}
+let accessUnsubs=[];
+function watchAccess(){
+  for(const u of accessUnsubs){try{u()}catch(e){}} accessUnsubs=[]; fbState.access={}; fbState.accessLoaded={};
+  const u=fbState.user; if(!fb||!u) return;
+  for(const t of tripList()){ if(t.id==='sapporo') continue;
+    accessUnsubs.push(fb.fs.doc('trips/'+t.id+'/members/'+u.uid).onSnapshot(s=>{ fbState.access={...fbState.access,[t.id]:!!(s.exists&&s.data().status==='approved')}; fbState.accessLoaded={...(fbState.accessLoaded||{}),[t.id]:true}; applyRole(); },()=>{}));
+  }
+}
+let lastReadable=null;
+function syncAccess(){
+  if(!FB||!fb) return;
+  const ok=canReadTrip(TRIP_ID);
+  if(!ok){
+    const alt=tripList().find(t=>canReadTrip(t.id));
+    if(alt&&fbState.ownerLoaded&&(TRIP_ID==='sapporo'?fbState.memberLoaded:(fbState.accessLoaded||{})[TRIP_ID])){ setTimeout(()=>switchTrip(alt.id),0); return; }
+    if(lastReadable!==false){ lastReadable=false; stopSubs(); state.settings={}; state.stops=[]; state.expenses=[]; state.checklist=[]; state.places=[]; }
+  } else if(lastReadable!==true){ lastReadable=true; stopSubs(); DB=fbWrap(fb.fs); subscribeAll(); }
+}
+function fbApproved(){
+  if(TRIP_ID==='sapporo') return !!(fbState.member&&fbState.member.status==='approved');
+  return !!(fbState.tripMember&&fbState.tripMember.status==='approved');
+}
+let tripMemberUnsub=null, tripMembersUnsub=null;
+function watchTripMember(){
+  if(tripMemberUnsub){tripMemberUnsub();tripMemberUnsub=null} fbState.tripMember=null;
+  if(tripMembersUnsub){tripMembersUnsub();tripMembersUnsub=null} fbState.tripMembers={};
+  const u=fbState.user; if(!fb||TRIP_ID==='sapporo') return;
+  if(u) tripMemberUnsub=fb.fs.doc('trips/'+TRIP_ID+'/members/'+u.uid).onSnapshot(s=>{fbState.tripMember=s.exists?s.data():null;applyRole()},()=>{});
+  if(state.isOwner) tripMembersUnsub=fb.fs.collection('trips/'+TRIP_ID+'/members').onSnapshot(q=>{const m={};q.docs.forEach(d=>m[d.id]=d.data());fbState.tripMembers=m;render()},()=>{});
+}
 function ensureMember(){
   const u=fbState.user;
   if(!u||!fbState.ownerLoaded||!fbState.ownerUid||fbState.ownerUid===u.uid||!fbState.memberLoaded||fbState.member||fbState.creating) return;
@@ -795,10 +1095,11 @@ function applyRole(){
   else if(state.isOwner) setSync('on','👑 관리자 · '+(u.displayName||u.email||''));
   else if(fbApproved()) setSync('on','✏️ 편집 가능 · '+(u.displayName||''));
   else setSync('wait','⏳ 승인 대기 중 · '+(u.displayName||''));
+  if(state.isOwner&&TRIP_ID!=='sapporo'&&!tripMembersUnsub&&fb){ tripMembersUnsub=fb.fs.collection('trips/'+TRIP_ID+'/members').onSnapshot(q=>{const m={};q.docs.forEach(d=>m[d.id]=d.data());fbState.tripMembers=m;render()},()=>{}); }
   if(state.isOwner&&!fbState.membersUnsub){
     fbState.membersUnsub=fb.fs.collection('members').onSnapshot(q=>{fbState.members=q.docs.map(d=>({...d.data(),uid:d.id}));render()},()=>{});
   } else if(!state.isOwner&&fbState.membersUnsub){ fbState.membersUnsub(); fbState.membersUnsub=null; fbState.members=[]; }
-  renderAuth(); render(); maybeAutoTour();
+  syncAccess(); renderAuth(); renderTripTabs(); render(); maybeAutoTour();
 }
 function renderAuth(){
   let b=document.getElementById('authBtn');
@@ -829,10 +1130,9 @@ async function initFirebase(){
   firebase.initializeApp(FB);
   const fs=firebase.firestore(); try{ fs.settings({ignoreUndefinedProperties:true,merge:true}); }catch(e){}
   const auth=firebase.auth();
-  fb={fs,auth}; DB=fbWrap(fs); state.mode='cloud';
+  fb={fs,auth}; DB=fbWrap(fs); state.mode='cloud'; watchRegistry();
   renderAuth();
   fs.doc('admin/owner').onSnapshot(s=>{ fbState.ownerUid=s.exists?s.data().uid:null; fbState.ownerLoaded=true; applyRole(); },()=>{ fbState.ownerLoaded=true; applyRole(); });
-  subscribeAll();
   let memberUnsub=null;
   auth.onAuthStateChanged(u=>{
     fbState.user=u; fbState.member=null; fbState.memberLoaded=false; if(memberUnsub){memberUnsub();memberUnsub=null}
@@ -841,7 +1141,7 @@ async function initFirebase(){
         fbState.memberLoaded=true; fbState.member=s.exists?s.data():null; applyRole();
       },()=>{fbState.memberLoaded=true;applyRole()});
     }
-    applyRole();
+    watchTripMember(); watchAccess(); lastReadable=null; applyRole();
   });
 }
 async function fbClaimOwner(){
@@ -864,15 +1164,16 @@ function fbBanner(){
   if(!FB) return '';
   const u=fbState.user;
   if(u&&fbState.ownerLoaded&&!fbState.ownerUid) return `<div class="card" style="border:2px solid var(--accent)"><h2>👑 관리자 지정</h2><p style="margin-top:0">아직 이 앱의 관리자가 없어요. 지금 로그인한 <b>${esc(u.email||u.displayName||'')}</b> 계정을 관리자로 지정할까요? (한 번 지정하면 바꿀 수 없어요)</p><button class="btn" data-fb-claim>이 계정을 관리자로 지정</button></div>`;
-  if(state.isOwner&&!state.stops.length&&!state.settings.start) return `<div class="card" style="border:2px solid var(--accent2)"><h2>📦 기존 일정 가져오기</h2><p style="margin-top:0">Claude 플래너에서 마지막으로 공개한 일정·가계부·체크리스트를 이 앱으로 옮겨요.</p><button class="btn" data-fb-import>기존 일정 가져오기</button></div>`;
-  if(u&&!state.isOwner&&!fbApproved()) return `<div class="card"><h2>⏳ 승인 대기 중</h2><p style="margin:0">관리자에게 편집 권한을 요청했어요. 관리자가 승인하면 이 화면에서 바로 장소 추가, 지출 입력, 체크리스트 수정을 할 수 있어요.</p></div>`;
-  if(!u) return `<div class="card"><div class="row" style="justify-content:space-between"><span>일정을 같이 고치고 싶다면 로그인 후 관리자 승인을 받아 주세요.</span><button class="btn sm" data-auth="in">🔑 구글로 로그인</button></div></div>`;
+  if(false) return `<div class="card" style="border:2px solid var(--accent2)"><h2>📦 기존 일정 가져오기</h2><p style="margin-top:0">Claude 플래너에서 마지막으로 공개한 일정·가계부·체크리스트를 이 앱으로 옮겨요.</p><button class="btn" data-fb-import>기존 일정 가져오기</button></div>`;
+  if(u&&!state.isOwner&&!fbApproved()) return `<div class="card"><h2>⏳ 승인 대기 중</h2><p style="margin:0">관리자에게 승인을 요청했어요. 승인되면 이 화면에서 바로 일정을 보고 장소 추가, 지출 입력, 체크리스트 수정을 할 수 있어요.</p></div>`;
+  if(!u) return `<div class="card"><div class="row" style="justify-content:space-between"><span>🔒 일정은 승인받은 가족·동행인만 볼 수 있어요. 구글로 로그인하면 관리자에게 승인 요청이 가요.</span><button class="btn sm" data-auth="in">🔑 구글로 로그인</button></div></div>`;
   return '';
 }
 function fbMembersCard(){
   if(!FB||!state.isOwner) return '';
-  const list=fbState.members.filter(m=>m.uid!==fbState.ownerUid).sort((a,b)=>(a.status==='pending'?0:1)-(b.status==='pending'?0:1));
-  return `<div class="card"><h2>👥 편집 권한 승인</h2>
+  const tm=fbState.tripMembers||{};
+  const list=fbState.members.filter(m=>m.uid!==fbState.ownerUid).map(m=>TRIP_ID==='sapporo'?m:{...m,status:(tm[m.uid]||{}).status||'pending'}).sort((a,b)=>(a.status==='pending'?0:1)-(b.status==='pending'?0:1));
+  return `<div class="card"><h2>👥 편집 권한 승인 · ${esc(TRIP.short)}</h2>${TRIP_ID==='sapporo'?'':'<p class="muted" style="margin-top:0">이 여행만의 승인이에요. 다른 여행 승인과 상관없어요.</p>'}
     ${list.length?list.map(m=>`<div class="check"><span class="t"><b>${esc(m.name||'(이름 없음)')}</b> <span class="muted">${esc(m.email||'')}</span></span>
       ${m.status==='approved'?'<span class="tag" style="background:#e7f6ee;color:#17663f">승인됨</span>':'<span class="tag" style="background:#fff4e5;color:#8a5a00">대기</span>'}
       ${m.status==='approved'?`<button class="btn sec sm" data-fb-member="${m.uid}" data-st="pending">승인 취소</button>`:`<button class="btn sm" data-fb-member="${m.uid}" data-st="approved">승인</button>`}
@@ -880,14 +1181,14 @@ function fbMembersCard(){
     <p class="muted" style="margin-bottom:0">승인된 사람은 일정·가계부·체크리스트를 고칠 수 있어요. 설정, 환율, 승인 관리는 관리자만 할 수 있어요.</p></div>`;
 }
 
-const APP_VER='2026.12.05-1';
+const APP_VER='2026.12.05-4';
 /* 공개 링크: 새 버전이 올라오면 자동으로 새로고침 (휴대폰 캐시 때문에 옛 화면이 보이는 문제 해결) */
 async function checkAppUpdate(){
   if(!(FB||VIEWER)||!/^https?:/.test(location.protocol)) return;
   try{
     const r=await fetch(location.pathname+'?ver='+Date.now(),{cache:'no-store'}); if(!r.ok) return;
     const t=await r.text(); const m=t.match(/const APP_VER='([^']+)'/); if(!m||m[1]===APP_VER) return;
-    const key='sp_reloadedFor'; if(sessionStorage.getItem(key)===m[1]) return;
+    const key='trip_reloadedFor'; if(sessionStorage.getItem(key)===m[1]) return;
     sessionStorage.setItem(key,m[1]);
     const u=new URL(location.href); u.searchParams.set('v',m[1]); location.replace(u.toString());
   }catch(e){}
@@ -902,7 +1203,7 @@ async function initDB(){
   let db=null;
   try{ db=await window.claude.use('db'); }catch(e){ db=null; }
   if(!db){ setSync('off','이 기기에만 저장'); return; }
-  DB=db; state.mode='cloud'; state.isOwner=false;
+  RAW_DB=db; DB=tripDB(db); state.mode='cloud'; state.isOwner=false; watchRegistry();
   setSync('wait','동기화 중');
   let pending=COLLS.length+1;
   const timer=setTimeout(()=>{ if(pending>0) setSync('off','연결이 늦어요'); },10000);
@@ -1015,7 +1316,7 @@ function renderSugg(id){
 const geoCache={};
 function withTimeout(pr,ms){return Promise.race([pr,new Promise((_,rj)=>setTimeout(()=>rj(new Error('timeout')),ms))])}
 async function geoNominatim(q){
-  const u='https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&countrycodes=jp&accept-language=ko,ja,en&viewbox=139.3,45.6,145.9,41.3&bounded=0&q='+encodeURIComponent(q);
+  const u='https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&countrycodes=jp&accept-language=ko,ja,en&viewbox='+GEO.vb+'&bounded=0&q='+encodeURIComponent(q);
   const r=await withTimeout(fetch(u,{headers:{'Accept':'application/json'}}),8000); if(!r.ok) return [];
   const j=await r.json();
   return j.map(x=>({name:x.name||String(x.display_name||'').split(',')[0],lat:+x.lat,lng:+x.lon,sub:String(x.display_name||'').split(',').slice(1,4).join(',').trim()})).filter(x=>isFinite(x.lat)&&isFinite(x.lng));
@@ -1029,7 +1330,7 @@ function looksAddr(q){return /〒|\d{3}-\d{4}|[都道府県市区町村]|丁目|
 const KO_PLACE={'Chuo Ward':'주오구','Kita Ward':'기타구','Higashi Ward':'히가시구','Shiroishi Ward':'시로이시구','Toyohira Ward':'도요히라구','Minami Ward':'미나미구','Nishi Ward':'니시구','Atsubetsu Ward':'아쓰베쓰구','Teine Ward':'테이네구','Kiyota Ward':'기요타구','Sapporo':'삿포로','Otaru':'오타루','Chitose':'치토세','Asahikawa':'아사히카와','Biei':'비에이','Furano':'후라노','Hakodate':'하코다테','Tokyo':'도쿄','Osaka':'오사카'};
 function koPlace(t){return String(t||'').split(' · ').map(x=>KO_PLACE[x]||x).join(' · ')}
 async function geoPhoton(q){
-  const u='https://photon.komoot.io/api/?limit=7&lat=43.06&lon=141.35&q='+encodeURIComponent(q);
+  const u='https://photon.komoot.io/api/?limit=7&lat='+GEO.lat+'&lon='+GEO.lng+'&q='+encodeURIComponent(q);
   const r=await withTimeout(fetch(u),8000); if(!r.ok) return [];
   const j=await r.json();
   return (j.features||[]).filter(f=>(f.properties||{}).countrycode==='JP').map(f=>{const p=f.properties;return {name:p.name||p.street||'',lat:f.geometry.coordinates[1],lng:f.geometry.coordinates[0],sub:koPlace([p.district||p.locality,p.city||p.county].filter(Boolean).join(' · '))}}).filter(x=>x.name);
@@ -1064,9 +1365,10 @@ async function geoSearch(q){
       if(!res.length){ try{ res=await geoNominatim(ja) }catch(e){} } } }
   if(!res.length){ try{ res=await geoPhoton(q) }catch(e){} }
   if(!res.length){ try{ res=await geoNominatim(q) }catch(e){} }
-  if(!res.length&&!/札幌|삿포로|sapporo/i.test(q)){ try{ res=await geoNominatim(q+' 札幌') }catch(e){} }
+  if(!res.length&&GEO.suffix&&!GEO.re.test(q)){ try{ res=await geoNominatim(q+GEO.suffix) }catch(e){} }
   // 홋카이도 결과 우선
-  res.sort((a,b)=>((b.lat>41&&b.lat<46&&b.lng>139&&b.lng<146)?1:0)-((a.lat>41&&a.lat<46&&a.lng>139&&a.lng<146)?1:0));
+  const inB=x=>x.lat>GEO.box[0]&&x.lat<GEO.box[1]&&x.lng>GEO.box[2]&&x.lng<GEO.box[3]?1:0;
+  res.sort((a,b)=>inB(b)-inB(a));
   return geoCache[q]=res;
 }
 function coordsFromHTML(h){
@@ -1168,20 +1470,20 @@ function pickPlace(id,place){if(document.activeElement&&document.activeElement.b
    6. 지도(SVG)
    ========================================================= */
 /* 바탕 지도용 대략적인 지형 (도식, 실제 축척과 조금 다를 수 있음) */
-const HOKKAIDO=[[45.52,141.94],[45.3,142.15],[44.95,142.55],[44.6,142.97],[44.35,143.35],[44.12,143.95],[44.02,144.27],[43.95,144.6],[44.1,145.05],[44.35,145.33],[44.05,145.12],[43.65,145.15],[43.38,145.82],[43.28,145.55],[43.05,145.15],[42.98,144.38],[42.75,143.65],[42.55,143.38],[41.93,143.24],[42.15,142.85],[42.35,142.35],[42.6,141.9],[42.63,141.6],[42.52,141.32],[42.32,140.97],[42.5,140.72],[42.38,140.45],[42.15,140.6],[41.95,140.75],[41.82,140.95],[41.78,141.1],[41.73,140.72],[41.55,140.4],[41.42,140.08],[41.6,140.0],[41.9,140.05],[42.3,139.85],[42.55,139.85],[42.85,140.2],[43.05,140.33],[43.37,140.47],[43.24,140.75],[43.2,140.95],[43.2,141.05],[43.15,141.2],[43.22,141.33],[43.27,141.38],[43.6,141.33],[43.95,141.63],[44.4,141.75],[44.95,141.72],[45.42,141.67]];
-const JR_LINES=[
+const SAPPORO_OUTLINE=[[45.52,141.94],[45.3,142.15],[44.95,142.55],[44.6,142.97],[44.35,143.35],[44.12,143.95],[44.02,144.27],[43.95,144.6],[44.1,145.05],[44.35,145.33],[44.05,145.12],[43.65,145.15],[43.38,145.82],[43.28,145.55],[43.05,145.15],[42.98,144.38],[42.75,143.65],[42.55,143.38],[41.93,143.24],[42.15,142.85],[42.35,142.35],[42.6,141.9],[42.63,141.6],[42.52,141.32],[42.32,140.97],[42.5,140.72],[42.38,140.45],[42.15,140.6],[41.95,140.75],[41.82,140.95],[41.78,141.1],[41.73,140.72],[41.55,140.4],[41.42,140.08],[41.6,140.0],[41.9,140.05],[42.3,139.85],[42.55,139.85],[42.85,140.2],[43.05,140.33],[43.37,140.47],[43.24,140.75],[43.2,140.95],[43.2,141.05],[43.15,141.2],[43.22,141.33],[43.27,141.38],[43.6,141.33],[43.95,141.63],[44.4,141.75],[44.95,141.72],[45.42,141.67]];
+const SAPPORO_RAIL=[
   [[43.1979,140.9937],[43.17,141.1],[43.124,141.239],[43.08,141.3],[43.0686,141.3507],[43.0386,141.4719],[42.985,141.563],[42.828,141.651],[42.793,141.672],[42.7875,141.681]],
   [[43.0686,141.3507],[43.104,141.537],[43.2,141.76],[43.56,141.91],[43.72,142.04],[43.7627,142.3586]],
   [[43.7627,142.3586],[43.5885,142.467],[43.342,142.383]],
   [[42.793,141.672],[42.64,141.6],[42.452,141.108],[42.54,140.77],[42.1,140.58],[41.7735,140.7265]],
 ];
-const TOWNS=[['삿포로',43.0686,141.3507],['오타루',43.1979,140.9937],['신치토세 공항',42.7875,141.681],['아사히카와',43.7627,142.3586],['비에이',43.5885,142.467],['후라노',43.342,142.383],['노보리베츠',42.4960,141.1450],['하코다테',41.7735,140.7265],['니세코',42.862,140.699],['도야호',42.564,140.819],['조잔케이',42.968,141.163],['토마코마이',42.64,141.6],['구시로',42.98,144.38],['오비히로',42.92,143.2],['왓카나이',45.41,141.67]];
+const SAPPORO_TOWNS=[['삿포로',43.0686,141.3507],['오타루',43.1979,140.9937],['신치토세 공항',42.7875,141.681],['아사히카와',43.7627,142.3586],['비에이',43.5885,142.467],['후라노',43.342,142.383],['노보리베츠',42.4960,141.1450],['하코다테',41.7735,140.7265],['니세코',42.862,140.699],['도야호',42.564,140.819],['조잔케이',42.968,141.163],['토마코마이',42.64,141.6],['구시로',42.98,144.38],['오비히로',42.92,143.2],['왓카나이',45.41,141.67]];
 const SUBWAY_ROUTES={N:['kita24','kita12','sapporo','odori','susukino','nakajima','hiragishi','makomanai'],T:['miyanosawa','nijuyon','maruyama','nishi18','nishi11','odori','buscenter','shinsapporo'],H:['sakaemachi','kanjo','sapporo','odori','hosui','fukuzumi']};
 
 
 /* ---- 실제 지도 (공개 링크에서 Leaflet + OpenStreetMap) ---- */
 const LIVE_MAP=!!(typeof window!=='undefined'&&window.__FB__);
-const BASEMAPS=[['hk',9,455,186,5,3],['sap10',10,912,375,4,3],['sap12',12,3655,1503,5,3],['sap13',13,7310,3006,5,3],['core14',14,14624,6015,3,3],['otaru14',14,14607,6006,4,3],['biei11',11,1834,747,2,3]];
+const SAPPORO_BASEMAPS=[['hk',9,455,186,5,3],['sap10',10,912,375,4,3],['sap12',12,3655,1503,5,3],['sap13',13,7310,3006,5,3],['core14',14,14624,6015,3,3],['otaru14',14,14607,6006,4,3],['biei11',11,1834,747,2,3]];
 let leafLoading=null;
 function loadLeaflet(){
   if(window.L) return Promise.resolve(window.L);
@@ -1273,11 +1575,11 @@ function mapSVG(pts,segModes){
   for(let tx=tx0;tx<=tx1;tx++)for(let ty=ty0;ty<=ty1;ty++){const xx=((tx%n)+n)%n;tiles+=`<image href="https://tile.openstreetmap.org/${z}/${xx}/${ty}.png" data-g="https://cyberjapandata.gsi.go.jp/xyz/std/${z}/${xx}/${ty}.png" x="${(W/2+(tx/n-cx)*sc).toFixed(1)}" y="${(H/2+(ty/n-cy)*sc).toFixed(1)}" width="${(ts+.6).toFixed(1)}" height="${(ts+.6).toFixed(1)}" preserveAspectRatio="none" onerror="if(this.dataset.g&&!this.dataset.f){this.dataset.f=1;this.setAttribute('href',this.dataset.g)}else this.remove()"/>`}
   const poly=arr=>arr.map(([la,ln])=>`${X(ln).toFixed(1)},${Y(la).toFixed(1)}`).join(' ');
   // 1) 바다·육지
-  let base=`<rect width="${W}" height="${H}" fill="#d6e6f5"/><polygon points="${poly(HOKKAIDO)}" fill="#f3f5ef" stroke="#c4cfbb" stroke-width="1.5"/>`;
+  let base=OUTLINE.length?`<rect width="${W}" height="${H}" fill="#d6e6f5"/><polygon points="${poly(OUTLINE)}" fill="#f3f5ef" stroke="#c4cfbb" stroke-width="1.5"/>`:`<rect width="${W}" height="${H}" fill="#eef1ea"/>`;
   // 2) JR 노선
-  base+=JR_LINES.map(l=>`<polyline points="${poly(l)}" fill="none" stroke="#9aa6b8" stroke-width="${span<0.3?3:2}" stroke-dasharray="${span<0.3?'8 5':'5 4'}"/>`).join('');
+  base+=RAIL.map(l=>`<polyline points="${poly(l)}" fill="none" stroke="#9aa6b8" stroke-width="${span<0.3?3:2}" stroke-dasharray="${span<0.3?'8 5':'5 4'}"/>`).join('');
   // 3) 시내 지하철 (가까이 볼 때만)
-  if(span<0.25){
+  if(span<0.25&&REGION==='sapporo'){
     for(const [ln,route] of Object.entries(SUBWAY_ROUTES)){
       const ps=route.map(k=>STATIONS[k].p);
       base+=`<polyline points="${poly(ps)}" fill="none" stroke="${LINES[ln].c}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity=".45"/>`;
@@ -1349,7 +1651,6 @@ const CAT_ICON={관광:'📸',맛집:'🍜',쇼핑:'🛍',온천:'♨️',교통
 const NOTE_TYPES=['활동','식사','투어','체크인','휴식','쇼핑','기타'];
 const DEFAULT_STAY={관광:60,맛집:60,쇼핑:90,온천:120,교통:10,숙소:0,'내 장소':60,카페:45,활동:60,식사:60,투어:300,휴식:30,체크인:20,기타:30};
 const STAY_OPTS=[0,15,30,45,60,90,120,150,180,240,300,360,480,600];
-const AIRPORT=PLACES.find(p=>p.id==='airport');
 function tm(s){if(!s)return null;const m=/^(\d{1,2}):(\d{2})/.exec(s);return m?(+m[1])*60+(+m[2]):null}
 function hm(m){if(m==null)return '--:--';m=Math.round(m);const over=m>=1440;m=((m%1440)+1440)%1440;return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0')+(over?'(+1)':'')}
 function stayLabel(m){return m===0?'잠깐 들름':fmtMin(m)}
@@ -1365,12 +1666,12 @@ function dayItems(day){
     return {...placeOfStop(s),...base};
   });
   const fo=st.flightOut||{}, fi=st.flightIn||{};
-  if(fo.arr&&flightDay(fo,1)===day) items.unshift({...AIRPORT,name:'신치토세 공항 도착'+(fo.no?' · '+fo.no:''),virtual:'arr',time:fo.arr,stay:60,modeNext:st.arrMode||''});
-  if(fi.dep&&flightDay(fi,dayCount())===day) items.push({...AIRPORT,name:'신치토세 공항 출발'+(fi.no?' · '+fi.no:''),virtual:'dep',dep:fi.dep,time:'',stay:0});
+  if(AIRPORT&&fo.arr&&flightDay(fo,1)===day) items.unshift({...AIRPORT,name:AIRPORT.name+' 도착'+(fo.no?' · '+fo.no:''),virtual:'arr',time:fo.arr,stay:60,modeNext:st.arrMode||''});
+  if(AIRPORT&&fi.dep&&flightDay(fi,dayCount())===day) items.push({...AIRPORT,name:AIRPORT.name+' 출발'+(fi.no?' · '+fi.no:''),virtual:'dep',dep:fi.dep,time:'',stay:0});
   // 장소 없는 일정은 바로 앞(없으면 뒤) 장소 위치를 빌려 씀
   let last=null; for(const it of items){ if(it.noLoc){ if(last){it.lat=last.lat;it.lng=last.lng;it.area=last.area} } else last=it; }
   let next=null; for(let i=items.length-1;i>=0;i--){const it=items[i]; if(it.noLoc&&it.lat==null){ if(next){it.lat=next.lat;it.lng=next.lng;it.area=next.area} } else if(!it.noLoc) next=it; }
-  const out=items.filter(it=>it.lat!=null||it.noLoc).map(it=>it.lat==null?{...it,lat:AIRPORT.lat,lng:AIRPORT.lng,area:'airport',ghost:true}:it);
+  const out=items.filter(it=>it.lat!=null||it.noLoc).map(it=>it.lat==null?(AIRPORT?{...it,lat:AIRPORT.lat,lng:AIRPORT.lng,area:'airport',ghost:true}:{...it,lat:GEO.lat,lng:GEO.lng,area:'other',ghost:true}):it);
   // 이동수단은 "이 장소 → 다음 장소" 짝으로 저장해서, 순서를 바꿔도 같은 짝이면 그대로 유지돼요
   out.forEach((it,i)=>{
     const nx=out[i+1]; const key=nx?(nx.stop&&!nx.virtual?nx.stop.id:(nx.virtual||'')):'';
@@ -1449,6 +1750,12 @@ function timetableSVG(items,sch){
 
 function dayTheme(day){
   const its=dayItems(day).filter(x=>!x.noLoc); const areas=its.map(x=>x.area||'');
+  if(REGION!=='sapporo'){
+    if(areas.some(a=>ISLANDS[a]!=null)) return 'island';
+    if(areas.length&&areas.every(a=>a==='airport')) return 'plane';
+    if(areas.some(a=>['kotohira','zentsuji','marugame','mitoyo','manno','ayagawa'].includes(a))) return 'shrine';
+    return 'tkcity';
+  }
   if(areas.some(a=>['biei','furano','asahikawa'].includes(a))) return 'biei';
   if(areas.some(a=>['otaru','yoichi'].includes(a))) return 'otaru';
   if(areas.some(a=>['jozankei','noboribetsu','toya','shikotsu'].includes(a))) return 'onsen';
@@ -1457,6 +1764,9 @@ function dayTheme(day){
 }
 function thumbSVG(k){
   const w='<svg class="th" viewBox="0 0 78 60" preserveAspectRatio="xMidYMid slice" aria-hidden="true">';
+  if(k==='island') return w+'<rect width="78" height="60" fill="#cde8f6"/><rect y="36" width="78" height="24" fill="#3fa3c8"/><path d="M0 38 Q20 22 40 36 Q58 26 78 38 Z" fill="#7bb36a"/><ellipse cx="52" cy="44" rx="10" ry="8" fill="#f2c230"/><g fill="#222"><circle cx="48" cy="42" r="1.3"/><circle cx="53" cy="40" r="1.3"/><circle cx="57" cy="44" r="1.3"/><circle cx="51" cy="47" r="1.3"/></g><rect x="51" y="34" width="2" height="4" fill="#3a6b2a"/></svg>';
+  if(k==='shrine') return w+'<rect width="78" height="60" fill="#fbe7d6"/><rect y="46" width="78" height="14" fill="#c9b79c"/><g fill="#d7263d"><rect x="18" y="14" width="42" height="5" rx="2"/><rect x="22" y="22" width="34" height="3"/><rect x="24" y="19" width="4" height="28"/><rect x="50" y="19" width="4" height="28"/></g></svg>';
+  if(k==='tkcity') return w+'<rect width="78" height="60" fill="#ffe3c4"/><circle cx="60" cy="18" r="8" fill="#ffb35c"/><rect y="40" width="78" height="20" fill="#5aa9d6"/><g fill="#f7f3ea" stroke="#4a4a4a" stroke-width="1"><rect x="18" y="26" width="22" height="14"/><rect x="22" y="18" width="14" height="8"/></g><g fill="#4a4a4a"><path d="M14 27 L29 20 L44 27 Z"/><path d="M19 19 L29 13 L39 19 Z"/></g></svg>';
   if(k==='biei') return w+'<rect width="78" height="60" fill="#e9eef6"/><ellipse cx="39" cy="40" rx="32" ry="11" fill="#3fb6c8"/><g stroke="#8a97a8" stroke-width="2.5"><line x1="22" y1="14" x2="22" y2="42"/><line x1="39" y1="9" x2="39" y2="40"/><line x1="56" y1="14" x2="56" y2="42"/></g></svg>';
   if(k==='otaru') return w+'<rect width="78" height="60" fill="#2b3f6b"/><rect x="4" y="16" width="30" height="18" fill="#7a5a44"/><rect x="44" y="20" width="30" height="14" fill="#6a4c3a"/><rect y="36" width="78" height="24" fill="#4a6aa8"/><g fill="#ffd27a"><circle cx="12" cy="33" r="2.5"/><circle cx="30" cy="33" r="2.5"/><circle cx="48" cy="33" r="2.5"/><circle cx="66" cy="33" r="2.5"/></g></svg>';
   if(k==='onsen') return w+'<rect width="78" height="60" fill="#e9eef6"/><rect y="34" width="78" height="26" fill="#9ccbd9"/><g fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"><path d="M26 30c-4-6 4-8 0-14"/><path d="M39 30c-4-6 4-8 0-14"/><path d="M52 30c-4-6 4-8 0-14"/></g></svg>';
@@ -1465,8 +1775,8 @@ function thumbSVG(k){
 }
 function summaryHTML(){
   const st=state.settings, fo=st.flightOut||{};
-  const m=st.start?Number(st.start.slice(5,7)):new Date().getMonth()+1; const c=CLIMATE[m-1];
-  return `<div class="sumrow"><div class="sum"><div class="ic">❄️</div><b>${Math.round(c[0])}° / ${Math.round(c[1])}°</b><span>${m}월 평균 기온</span></div>
+  const m=st.start?Number(st.start.slice(5,7)):new Date().getMonth()+1; const c=CLIMATE.length?CLIMATE[m-1]:null;
+  return `<div class="sumrow"><div class="sum"><div class="ic">${REGION==='sapporo'?'❄️':'🌤'}</div><b>${c?Math.round(c[0])+'° / '+Math.round(c[1])+'°':'—'}</b><span>${m}월 평균 기온</span></div>
   <div class="sum"><div class="ic">💴</div><b>${rate().toLocaleString()}원</b><span>100엔 환율</span></div>
   <div class="sum"><div class="ic">🛬</div><b>${esc(fo.arr||'--:--')}</b><span>${fo.no?esc(fo.no)+' 도착':'도착 시간'}</span></div></div>`;
 }
@@ -1577,7 +1887,7 @@ function viewRoute(){
    9-1. 탭: 추천 코스
    ========================================================= */
 // [장소 id, 체류(분), 메모]
-const COURSES=[
+const SAPPORO_COURSES=[
  {id:'harutour',t:'✅ 비에이 버스투어 (하루하루투어 · 예약 완료)',tags:['예약 완료','12/1','투어 버스'],fixed:true,start:'07:10',
   d:'오도리역 31번 출구 옆 주차장에서 7:30 정시 출발, 삿포로 도착 17:30~18:30. 중간 시각은 체류 시간으로 계산한 예상이고 현지 사정으로 바뀔 수 있어요.',
   s:[['harutour-meet',20,'7:30 정시 출발 · 20분 전 집합 · 늦으면 노쇼(환불 불가) · 가이드에게 예약자 이름 확인 후 탑승 · 처음 앉은 자리가 끝까지 내 자리','07:10'],
@@ -1609,19 +1919,20 @@ const COURSES=[
  {id:'leave',t:'출국일 오전 (오후 비행기일 때)',tags:['출국일'],start:'08:30',d:'니조 시장 아침 → 삿포로역 기념품 → 공항으로. 오전 비행기면 바로 공항으로 가세요.',
   s:[['nijo',50,'해산물 아침'],['sapporo-st',40,'기념품']]},
 ];
-const PLAN_PRESET={1:'arrival',2:'harutour',3:'city'};
+const SAPPORO_PRESET={1:'arrival',2:'harutour',3:'city'};
 function coursePts(c){return c.s.map(([id,stay])=>{const p=PLACES.find(x=>x.id===id);return {...p,stay}})}
 function viewCourse(){
   const n=dayCount();
   const dayOpts=sel=>Array.from({length:n},(_,i)=>`<option value="${i+1}" ${i+1===sel?'selected':''}>${dayLabel(i+1)}${stopsOf(i+1).length?` · ${stopsOf(i+1).length}곳`:''}</option>`).join('');
   const fi=state.settings.flightIn||{};
   return `
-  <div class="card">
+  ${Object.keys(PLAN_PRESET).length?`  <div class="card">
     <h2>⭐ 우리 일정 맞춤 추천</h2>
-    <p class="muted" style="margin-top:-4px">3박 4일, 첫날 오전 도착 기준이에요. 마지막 날은 ${fi.dep?`${esc(fi.dep)} 출발이라 `:''}공항 이동만 두었어요.</p>
-    <table>${[1,2,3,4].filter(d=>d<=n).map(d=>{const c=COURSES.find(x=>x.id===PLAN_PRESET[d]);return `<tr><td style="white-space:nowrap"><b>${dayLabel(d)}</b></td><td>${c?esc(c.t):'숙소 → 신치토세 공항'}</td></tr>`}).join('')}</table>
+    <p class="muted" style="margin-top:-4px">3박 4일, 첫날 오전 도착 기준이에요. 마지막 날은 \${fi.dep?\`\${esc(fi.dep)} 출발이라 \`:''}공항 이동만 두었어요.</p>
+    <table>\${[1,2,3,4].filter(d=>d<=n).map(d=>{const c=COURSES.find(x=>x.id===PLAN_PRESET[d]);return \`<tr><td style="white-space:nowrap"><b>\${dayLabel(d)}</b></td><td>\${c?esc(c.t):'숙소 → 신치토세 공항'}</td></tr>\`}).join('')}</table>
     <div class="row needwrite" style="margin-top:10px"><button class="btn" data-preset-all>이대로 일정 채우기</button><span class="muted">비어 있는 날에만 넣어요</span></div>
   </div>
+`:''}
   ${COURSES.map(c=>{
     const pts=coursePts(c); const rt=computeRoute(pts,[]);
     const stayTot=c.s.reduce((a,x)=>a+x[1],0);
@@ -1953,6 +2264,7 @@ function updateMJ(){
    ========================================================= */
 const EXP_CATS=['식비','교통','숙소','쇼핑','관광','기타'];
 const PAY_METHODS=['트래블로그','엔화 현금','다른 카드','기타'];
+function tlPrep(){return TRAVELOG_PREP.map(([c,t])=>[c,REGION==='sapporo'?t:t.replace(' · 그랑벨 호텔 근처',' · 숙소 근처')])}
 const TRAVELOG_PREP=[
  ['서류·돈','트래블로그 카드 실물 챙기기 (하나은행 계좌 연결 확인)'],
  ['서류·돈','하나머니 앱 로그인·엔화 충전 확인 + 자동충전 켜 두기'],
@@ -1972,10 +2284,10 @@ function travelogHTML(){
    '이 카드는 마스터카드라 일본 대부분 가게에서 돼요. 안 되는 곳을 대비해 다른 카드 1장과 엔화 현금을 조금 챙기기'])}
   <b>현금 뽑을 때</b>${ul(['<b>세븐일레븐 안 세븐뱅크 ATM</b>에서 뽑으면 기기 수수료까지 0원 (마스터카드 제휴)',
    '1회 최대 10만 엔, 1,000엔 단위. 통화 선택 화면에서 <b>JPY</b> 선택',
-   '그랑벨 호텔·삿포로역·공항 모두 세븐일레븐이 가까워요'])}
+   (REGION==='sapporo'?'그랑벨 호텔·삿포로역·공항 모두 세븐일레븐이 가까워요':'숙소·역 근처 세븐일레븐을 미리 찾아 두세요')])}
   <b>면세 환급 받을 때 (11월부터 바뀐 방식)</b>${ul(['면세 등록할 때 매장이 <b>환급받을 카드</b>를 물으면 트래블로그를 등록할 수 있어요. 공항에서 세관 확인이 끝나야 환급이 진행되고, 들어오는 시점은 환급 업체마다 달라요',
    '환급이 들어왔는지는 하나머니 앱 이용내역에서 확인. 미츠코시처럼 <b>본인 명의 신용카드</b>만 받는 곳도 있어서, 체크카드인 트래블로그가 되는지 면세 카운터에서 먼저 물어보기',
-   '영수증에 <b>Cash Japan</b>이 있으면 신치토세 국제선 3층에서 엔화 현금으로 받을 수도 있어요 → 받은 현금은 출국장 안에서 써 버리는 게 이득'])}
+   (REGION==='sapporo'?'영수증에 <b>Cash Japan</b>이 있으면 신치토세 국제선 3층에서 엔화 현금으로 받을 수도 있어요 → 받은 현금은 출국장 안에서 써 버리는 게 이득':'작은 공항은 현금 환급 키오스크가 없을 수 있어요. 매장에서 등록한 카드로 환급되는지 계산할 때 꼭 확인')])}
   <b>남은 엔화</b>${ul(['외화하나머니에 남은 엔화를 원화로 바꾸면 <b>1% 수수료</b>가 있어요. 마지막 날은 공항에서 쓰거나 다음 일본 여행용으로 남겨 두기',
    '충전은 한 번에 많이 하기보다 쓸 만큼씩 나눠서'])}
   <b>놓치기 쉬운 혜택</b>${ul(['하나 트래블 미션은 <b>매달 ‘참여하기’</b>를 눌러야 적용돼요 (11월·12월 각각)',
@@ -2058,8 +2370,8 @@ function viewMoney(){
 /* =========================================================
    11. 탭: 체크리스트
    ========================================================= */
-const CHECK_CATS=['서류·돈','예약','방한 의류','전자기기','세면·상비약','쇼핑','기타'];
-const DEFAULT_CHECK=[
+const SAPPORO_CHECK_CATS=['서류·돈','예약','방한 의류','전자기기','세면·상비약','쇼핑','기타'];
+const SAPPORO_CHECK=[
  ['서류·돈','여권'],['서류·돈','항공권 e-티켓'],['서류·돈','숙소 예약 확인서'],['서류·돈','엔화 현금'],['서류·돈','하나 트래블로그 카드 (엔화 충전·자동충전 확인)'],['서류·돈','Visit Japan Web 등록 (입국·세관 QR)'],['서류·돈','여행자 보험'],
  ['예약','항공권'],['예약','숙소'],['예약','공항 ↔ 시내 교통 (JR 쾌속 에어포트 지정석 등)'],['예약','근교 투어 (비에이·오타루 등)'],['예약','인기 식당 예약'],
  ['방한 의류','두꺼운 패딩'],['방한 의류','방수·미끄럼 방지 부츠'],['방한 의류','신발용 아이젠(스파이크)'],['방한 의류','장갑·목도리·모자'],['방한 의류','발열 내의'],['방한 의류','핫팩'],
@@ -2069,10 +2381,10 @@ const DEFAULT_CHECK=[
 /* =========================================================
    쇼핑 핫템 탭
    ========================================================= */
-const SHOP_CATS=[
+const SAPPORO_SHOP_CATS=[
  ['sns','📸 요즘 SNS 화제'],['winter','❄️ 이번 겨울 한정'],['air','✈️ 공항 한정'],['cos','💄 돈키 코스메 2026'],['drug','💊 드럭스토어'],['goods','🧸 잡화'],['classic','🏆 그래도 스테디']];
 // [id, cat, 한국어 이름, 일본어 이름, 가격, 어디서(pid 또는 글), 왜, hot, 배지]
-const SHOP_ITEMS=[
+const SAPPORO_SHOP_ITEMS=[
  ['bluepond','sns','블루폰드 캐러멜 프로마주','BLUE POND キャラメルフロマージュ','2개 1,404엔','daimaru','투명한 파란 젤리 돔 케이크. ‘너무 예쁘다’며 SNS에 퍼진 다이마루 삿포로 한정 브랜드 (2025년 10월 오픈). 캐러멜 크리스피도 인기',1,'다이마루 한정'],
  ['royce-hk','sns','로이즈 ‘北海道’ 글씨 초콜릿','ロイズ「北海道」チョコ','약 1,600엔(SNS 언급)','royce-airport','2026년 11월 X(트위터)에서 ‘새 홋카이도 기념품 정석’이라며 화제가 된 신상. 신치토세 공항 로이즈에 있어요',1,'11월 화제'],
  ['aoka','sns','aoka 캐러멜 초콜릿 샌드','aoka キャラメルチョコレートサンド','4개 1,641엔','airport','‘줄 서야 사는’ 홋카이도발 샌드. 2026년 7월부터 공항 JAL PLAZA에서도 팔아요',1,'2026 입점'],
@@ -2112,7 +2424,7 @@ const SHOP_ITEMS=[
  ['jagapokkuru','classic','자가포쿠루','じゃがポックル','','airport','공항에서 자주 품절되는 감자 스낵',0,''],
  ['sapporo-classic','classic','삿포로 클래식 맥주','サッポロクラシック','','donki','홋카이도에서만 파는 맥주',0,''],
 ];
-const SHOP_STORES=['donki','tanuki','daimaru','stellar','rokkatei','kitakaro','shiroi','letao','royce-airport','airport'];
+const SAPPORO_SHOP_STORES=['donki','tanuki','daimaru','stellar','rokkatei','kitakaro','shiroi','letao','royce-airport','airport'];
 function shopWhere(w){const p=w&&PLACES.find(x=>x.id===w);return p?p.name:(w||'기념품점·공항')}
 const SHOP_PREP=[
  '여권 원본 (면세 등록·백화점 할인·공항 확인 모두 필요)',
@@ -2123,6 +2435,46 @@ const SHOP_PREP=[
  '면세 영수증 모아 둘 지퍼백',
 ];
 function viewShopGuide(){
+  if(REGION!=='sapporo') return viewShopGuideOther();
+  return viewShopGuideSapporo();
+}
+
+function transitInfoHTML(){
+  if(REGION!=='takamatsu') return `<div class="card"><h2>🚇 교통 기본</h2><p class="muted" style="margin:0">이 여행지의 교통 정보는 아직 없어요. 일정 탭에서 장소를 넣으면 거리 기준으로 이동 방법을 추천해 줘요.</p></div>`;
+  return `<div class="card"><h2>🚇 다카마쓰 교통 기본</h2><div class="kv">
+    <b>공항 ↔ 시내</b><span>공항 리무진 버스로 다카마쓰역까지 약 45분. 비행기 도착 시간에 맞춰 출발해요.</span>
+    <b>고토덴 (전철)</b><span>다카마쓰 시내 ↔ 고토히라(곤피라상)·야시마 쪽. 현지 IC카드 IruCa, 1일 승차권이 있어요.</span>
+    <b>JR</b><span>다카마쓰역에서 마루가메·젠쓰지·고토히라·간온지(지치부가하마) 방향. 서쪽 여행은 JR이 편해요.</span>
+    <b>페리</b><span>다카마쓰항(역에서 걸어서 5분)에서 나오시마 약 50분, 쇼도시마 약 1시간, 메기지마 20분. 고속선은 더 빠르지만 비싸요.</span>
+    <b>섬 안</b><span>나오시마 마을버스·자전거, 쇼도시마는 버스 편수가 적어서 렌터카가 편해요.</span>
+    <b>렌터카</b><span>가족 여행이면 서쪽(지치부가하마·젠쓰지)이나 쇼도시마 날만 빌리는 것도 방법. 국제운전면허증 필요.</span>
+  </div><p class="muted" style="margin-bottom:0">시간·요금은 대략이에요. 페리·리무진은 출발 전에 시간표를 다시 확인하세요.</p></div>`;
+}
+function viewShopGuideOther(){
+  const sec=(t,b)=>`<div class="card"><h2>${t}</h2><div style="font-size:14px;line-height:1.7">${b}</div></div>`;
+  const ul=a=>`<ul style="margin:6px 0 0;padding-left:20px">${a.map(x=>`<li style="margin-bottom:4px">${x}</li>`).join('')}</ul>`;
+  const tk=REGION==='takamatsu';
+  return `
+  ${sec('💸 면세 한 장 정리 (2026년 11월부터 바뀐 방식)',ul([
+    '매장에서는 <b>세금 포함 가격으로 먼저 결제</b>하고 여권을 보여 줘요. 매장이 구매 기록을 등록해요',
+    '출국할 때 공항 면세 키오스크에서 여권을 찍고 물건을 확인받으면 나중에 세금을 돌려받아요',
+    '환급은 대개 결제한 카드로 들어와요. 트래블로그 카드로 결제했다면 같은 카드로 받는지 계산할 때 물어보세요',
+    '산 물건은 <b>일본에서 쓰거나 뜯지 말고</b> 그대로 가져가야 해요'
+  ]))}
+  ${tk?sec('✈️ 다카마쓰 공항에서',ul([
+    '면세 키오스크는 <b>터미널 1층 짐 싸는 곳(패킹 공간)에 2대</b>뿐이에요. 줄이 생길 수 있으니 일찍 가세요',
+    '<b>짐 부치기 전에</b> 키오스크부터! 면세 물건을 캐리어에 넣었으면 열어서 보여 줄 수 있게 해 두세요',
+    '다카마쓰 공항은 <b>Visit Japan Web 면세 QR을 지원하지 않아요</b> (큰 공항 7곳만 지원). 여권을 꼭 손에 들고 가세요',
+    '공항 2층 기념품 가게는 작아요. 한정 과자는 미리 시내에서 사 두는 게 안전해요'
+  ])):''}
+  ${sec('🧳 한국 반입 주의',ul([
+    '<b>고기가 든 식품은 한국으로 못 가져와요</b>. 호네쓰키도리(뼈 닭다리) 레토르트, 햄·소시지, 고기 들어간 카레 등은 현지에서 드세요',
+    '우동 면(건면·반생면), 과자, 올리브 화장품은 괜찮아요',
+    '올리브오일·간장 같은 액체는 위탁 수하물에 넣으세요'
+  ]))}
+  <div class="needwrite card"><button class="btn sm" data-shop-prep>✅ 준비물에 면세 준비 담기</button></div>`;
+}
+function viewShopGuideSapporo(){
   const sec=(t,b)=>`<div class="card"><h2>${t}</h2><div style="font-size:14px;line-height:1.7">${b}</div></div>`;
   const ol=a=>`<ol style="margin:6px 0 0;padding-left:20px">${a.map(x=>`<li style="margin-bottom:4px">${x}</li>`).join('')}</ol>`;
   const ul=a=>`<ul style="margin:6px 0 0;padding-left:20px">${a.map(x=>`<li style="margin-bottom:4px">${x}</li>`).join('')}</ul>`;
@@ -2211,9 +2563,9 @@ function viewShopItems(){
   const label=it=>`${it[2]} (${it[3]})`;
   return `
   <div class="card">
-    <h2>🛍 2026 겨울 삿포로 쇼핑 핫템</h2>
-    <p class="muted" style="margin:4px 0 10px">2026년 하반기 SNS 화제템, 겨울 한정·공항 신상, 돈키 코스메 어워드 2026AW 수상작 위주로 새로 짰어요. 시로이 코이비토 같은 스테디셀러는 맨 아래로 내렸어요. 가격은 대략이고 매장마다 달라요. <b>담기</b>를 누르면 준비물 탭 ‘쇼핑’ 목록에 들어가요.</p>
-    <div class="warn" style="margin:0">💡 11월부터 면세가 <b>공항 환급식</b>으로 바뀌었어요. 신치토세 공항 절차, 돈키호테 쿠폰, 백화점 5% 할인은 위 <b>💸 면세·할인 가이드</b>에 정리했어요.</div>
+    <h2>🛍 ${REGION==='sapporo'?'2026 겨울 삿포로':esc(TRIP.short)} 쇼핑 핫템</h2>
+    <p class="muted" style="margin:4px 0 10px">${REGION==='sapporo'?`2026년 하반기 SNS 화제템, 겨울 한정·공항 신상, 돈키 코스메 어워드 2026AW 수상작 위주로 새로 짰어요. 시로이 코이비토 같은 스테디셀러는 맨 아래로 내렸어요. 가격은 대략이고 매장마다 달라요. `:REGION==='takamatsu'?'가가와 명물, 다카마쓰 공항 한정·2026 신상, 기념품 순위에 오른 것들 위주로 골랐어요. 가격은 대략이고 매장마다 달라요. ':'아직 이 여행의 쇼핑 목록이 없어요. Claude에게 조사해 달라고 하면 채워 줄게요. '}<b>담기</b>를 누르면 준비물 탭 ‘쇼핑’ 목록에 들어가요.</p>
+    <div class="warn" style="margin:0">💡 11월부터 면세가 <b>공항 환급식</b>으로 바뀌었어요. ${APN()} 공항 절차와 할인 받는 법은 위 <b>💸 면세·할인 가이드</b>에 정리했어요.</div>
   </div>
   ${chips}
   <div class="card">
@@ -2228,7 +2580,7 @@ function viewShopItems(){
     <div class="row needwrite" style="margin-bottom:8px"><span class="muted">넣을 날</span><select id="shopDay" style="width:auto">${Array.from({length:dayCount()},(_,i)=>`<option value="${i+1}" ${state.day===i+1?'selected':''}>${esc(dayLabel(i+1))}</option>`).join('')}</select></div>
     ${SHOP_STORES.map(id=>PLACES.find(p=>p.id===id)).filter(Boolean).map(p=>`<div class="stop"><div class="body"><div class="name">${esc(p.name)}</div>${p.h?`<div class="sub">${esc(p.h)}</div>`:''}</div><div class="acts needwrite"><button class="btn sm sec" data-shop-place="${p.id}">일정에 +</button></div></div>`).join('')}
   </div>
-  <p class="muted" style="font-size:12px;padding:0 6px">출처: 돈키 코스메 히트 어워드 2026AW(마이나비 뉴스), ANA FESTA 신치토세 공지·랭킹, 홋카이도 지역 매체(moula), X(트위터) 화제 글 모음(Togetter), 신치토세 공항 공식 칼럼. 인스타그램은 로그인 없이 볼 수 없어서, 인스타 게시물을 인용한 기사와 SNS 화제 정리 글을 참고했어요. 한정·신상은 품절되거나 바뀔 수 있어요.</p>`;
+  <p class="muted" style="font-size:12px;padding:0 6px">${REGION==='sapporo'?`출처: 돈키 코스메 히트 어워드 2026AW(마이나비 뉴스), ANA FESTA 신치토세 공지·랭킹, 홋카이도 지역 매체(moula), X(트위터) 화제 글 모음(Togetter), 신치토세 공항 공식 칼럼. 인스타그램은 로그인 없이 볼 수 없어서, 인스타 게시물을 인용한 기사와 SNS 화제 정리 글을 참고했어요. 한정·신상은 품절되거나 바뀔 수 있어요.`:'출처: JAL 다카마쓰 공항 기념품 추천(2026년 10월), All About 가가와 기념품 순위(2026년 1~2월 조사), 돈키 코스메 어워드 2026AW, 국내 여행 매거진. 한정·신상은 품절되거나 바뀔 수 있어요.'}</p>`;
 }
 
 function viewCheck(){
@@ -2239,7 +2591,7 @@ function viewCheck(){
     <h2>준비물·할 일</h2>
     <div class="row" style="justify-content:space-between"><span class="muted">${done} / ${items.length} 완료</span><b>${items.length?Math.round(done/items.length*100):0}%</b></div>
     <div class="bar" style="margin-top:4px"><i style="width:${items.length?done/items.length*100:0}%;background:var(--ok)"></i></div>
-    ${items.length?'':`<div class="empty needwrite">비어 있어요. 삿포로 겨울 여행 기본 목록으로 시작해 볼까요?<div style="margin-top:10px"><button class="btn" data-check-defaults>기본 체크리스트 불러오기</button></div></div>`}
+    ${items.length?'':`<div class="empty needwrite">비어 있어요. ${REGION==='sapporo'?'삿포로 겨울 여행':esc(TRIP.short)+' 여행'} 기본 목록으로 시작해 볼까요?<div style="margin-top:10px"><button class="btn" data-check-defaults>기본 체크리스트 불러오기</button></div></div>`}
   </div>
   <div class="card needwrite"><div class="row"><input type="text" id="ckText" class="grow" placeholder="항목 추가 (예: 비에이 투어 예약)"><select id="ckCat" style="width:auto">${CHECK_CATS.map(c=>`<option>${c}</option>`).join('')}</select><select id="ckWho" style="width:auto"><option value="">담당 없음</option>${members().map(m=>`<option>${esc(m)}</option>`).join('')}</select><button class="btn" data-check-add>추가</button></div></div>
   ${cats.map(c=>{const list=items.filter(i=>(i.cat||'기타')===c).sort((a,b)=>(a.order||0)-(b.order||0));if(!list.length)return'';
@@ -2249,39 +2601,39 @@ function viewCheck(){
 /* =========================================================
    12. 탭: 삿포로 정보
    ========================================================= */
-const CLIMATE=[[-0.4,-6.4],[0.4,-6.0],[4.5,-2.4],[11.7,3.3],[17.6,8.6],[21.7,13.2],[25.3,17.3],[26.4,18.6],[22.7,14.3],[16.3,7.6],[8.8,1.5],[2.1,-3.8]];
+const SAPPORO_CLIMATE=[[-0.4,-6.4],[0.4,-6.0],[4.5,-2.4],[11.7,3.3],[17.6,8.6],[21.7,13.2],[25.3,17.3],[26.4,18.6],[22.7,14.3],[16.3,7.6],[8.8,1.5],[2.1,-3.8]];
 function viewInfo(){
   const s=state.settings.start; const tm=s?Number(s.slice(5,7)):new Date().getMonth()+1;
   const now=new Date(); const fmt=tz=>now.toLocaleTimeString('ko-KR',{timeZone:tz,hour:'2-digit',minute:'2-digit'});
   return `
   <div class="card"><h2>🕐 시차</h2>
-    <div class="grid2"><div class="stat"><b>${fmt('Asia/Seoul')}</b><span>서울</span></div><div class="stat"><b>${fmt('Asia/Tokyo')}</b><span>삿포로</span></div></div>
+    <div class="grid2"><div class="stat"><b>${fmt('Asia/Seoul')}</b><span>서울</span></div><div class="stat"><b>${fmt('Asia/Tokyo')}</b><span>${esc(TRIP.short)}</span></div></div>
     <p class="muted">한국과 시차가 없어요. 시계를 맞출 필요가 없어요.</p></div>
   <div class="card"><h2>💱 환율 계산기</h2>
     <div class="grid2"><div class="field"><label>엔화 (¥)</label><input type="number" id="fxJ" inputmode="decimal" placeholder="1000"></div><div class="field"><label>원화 (₩)</label><input type="number" id="fxK" inputmode="decimal" placeholder="${Math.round(10*rate())}"></div></div>
     <div class="row" style="flex-wrap:wrap;gap:6px">${[500,1000,3000,5000,10000].map(v=>`<span class="tag">${yen(v)} = ${won(v*rate()/100)}</span>`).join('')}</div>
     <p class="muted">기준: 100엔 = ${rate().toLocaleString()}원. 실제 환전·카드 결제 환율과 수수료는 달라요. 환율은 관리자가 설정 탭에서 바꿔요.</p></div>
-  <div class="card"><h2>🌨 날씨 (월평균 기온)</h2>
+  ${CLIMATE.length?`<div class="card"><h2>🌨 날씨 (월평균 기온)</h2>
     <table class="clim"><tr>${CLIMATE.map((_,i)=>`<th style="text-align:center">${i+1}월</th>`).join('')}</tr>
     <tr class="">${CLIMATE.map((c,i)=>`<td style="${i+1===tm?'background:#fff4e5;font-weight:700':''}">${Math.round(c[0])}°</td>`).join('')}</tr>
     <tr>${CLIMATE.map((c,i)=>`<td style="color:#2a6fdb;${i+1===tm?'background:#fff4e5;font-weight:700':''}">${Math.round(c[1])}°</td>`).join('')}</tr></table>
-    <p class="muted">윗줄 평균 최고, 아랫줄 평균 최저 기온 (삿포로 평년값 기준 대략치). ${tm}월 평균은 최고 ${Math.round(CLIMATE[tm-1][0])}°, 최저 ${Math.round(CLIMATE[tm-1][1])}°예요.</p>
-    ${tm>=11||tm<=3?'<div class="warn">눈이 오거나 길이 얼어 있는 시기예요. 미끄럼 방지 신발과 장갑·모자를 챙기고, 걷는 시간은 넉넉하게 잡으세요.</div>':''}
-    <p>실시간 예보: <a href="https://tenki.jp/forecast/1/2/1400/1100/" target="_blank" rel="noopener">tenki.jp 삿포로 ↗</a> · <a href="https://www.google.com/search?q=%EC%82%BF%ED%8F%AC%EB%A1%9C+%EB%82%A0%EC%94%A8" target="_blank" rel="noopener">구글 날씨 ↗</a></p></div>
-  <div class="card"><h2>🚇 교통 기본</h2><div class="kv">
+    <p class="muted">윗줄 평균 최고, 아랫줄 평균 최저 기온 (${REGION==='sapporo'?'삿포로':REGION==='takamatsu'?'다카마쓰':'도쿄'} 평년값 기준 대략치). ${tm}월 평균은 최고 ${Math.round(CLIMATE[tm-1][0])}°, 최저 ${Math.round(CLIMATE[tm-1][1])}°예요.</p>
+    ${REGION==='sapporo'&&(tm>=11||tm<=3)?'<div class="warn">눈이 오거나 길이 얼어 있는 시기예요. 미끄럼 방지 신발과 장갑·모자를 챙기고, 걷는 시간은 넉넉하게 잡으세요.</div>':''}
+    ${REGION==='sapporo'?`<p>실시간 예보: <a href="https://tenki.jp/forecast/1/2/1400/1100/" target="_blank" rel="noopener">tenki.jp 삿포로 ↗</a> · <a href="https://www.google.com/search?q=%EC%82%BF%ED%8F%AC%EB%A1%9C+%EB%82%A0%EC%94%A8" target="_blank" rel="noopener">구글 날씨 ↗</a></p>`:`<p>실시간 예보: <a href="https://www.google.com/search?q=${encodeURIComponent(TRIP.short+' 날씨')}" target="_blank" rel="noopener">${esc(TRIP.short)} 날씨 ↗</a></p>`}</div>`:''}
+  ${REGION==='sapporo'?`<div class="card"><h2>🚇 교통 기본</h2><div class="kv">
     <b>지하철</b><span>난보쿠선(초록)·도자이선(주황)·도호선(파랑) 3개 노선. 세 노선 모두 오도리역에서 만나요.</span>
     <b>노면전차</b><span>스스키노 ↔ 모이와야마 로프웨이 쪽을 도는 순환선. 요금이 균일해요.</span>
     <b>교통카드</b><span>Kitaca, Suica 같은 IC카드로 지하철·전차·버스·JR을 탈 수 있어요.</span>
     <b>공항</b><span>신치토세 공항 ↔ 삿포로역은 JR 쾌속 에어포트로 약 40분.</span>
-    <b>근교</b><span>오타루는 JR로 약 40분, 비에이·후라노는 2시간 이상이라 겨울엔 투어버스도 많이 이용해요.</span></div></div>
+    <b>근교</b><span>오타루는 JR로 약 40분, 비에이·후라노는 2시간 이상이라 겨울엔 투어버스도 많이 이용해요.</span></div></div>`:transitInfoHTML()}
   <div class="card"><h2>🔌 생활 정보</h2><div class="kv">
     <b>전압·플러그</b><span>100V, A타입(납작한 11자). 돼지코가 필요하고, 휴대폰·노트북 충전기는 대부분 그대로 쓸 수 있어요.</span>
     <b>팁</b><span>팁 문화가 없어요.</span>
     <b>면세</b><span>여권을 들고 가야 면세를 받을 수 있어요. 매장마다 방식이 다르니 계산할 때 물어보세요.</span>
-    <b>11월 이후</b><span>오도리 공원 화이트 일루미네이션, 뮌헨 크리스마스 시장 같은 겨울 행사가 열려요. 해마다 일정이 달라서 공식 사이트에서 확인하세요.</span></div></div>
+    ${REGION==='sapporo'?`<b>11월 이후</b><span>오도리 공원 화이트 일루미네이션, 뮌헨 크리스마스 시장 같은 겨울 행사가 열려요. 해마다 일정이 달라서 공식 사이트에서 확인하세요.</span>`:''}</div></div>
   <div class="card"><h2>🆘 긴급 연락처</h2><div class="kv">
     <b>경찰</b><span>110</span><b>구급·소방</b><span>119</span>
-    <b>주삿포로 총영사관</b><span>+81-11-218-0288 (출발 전 다시 확인하세요)</span>
+    ${REGION==='sapporo'?'<b>주삿포로 총영사관</b><span>+81-11-218-0288 (출발 전 다시 확인하세요)</span>':'<b>관할 총영사관</b><span>외교부 해외안전여행 사이트에서 지역 관할 공관을 확인하세요</span>'}
     <b>영사콜센터</b><span>+82-2-3210-0404 (24시간)</span></div></div>
   <div class="card"><h2>🗣 쓸 만한 일본어</h2><table>
     ${[['안녕하세요','곤니치와','こんにちは'],['감사합니다','아리가토 고자이마스','ありがとうございます'],['이거 주세요','고레 쿠다사이','これください'],['얼마예요?','이쿠라 데스카','いくらですか'],['화장실은 어디예요?','토이레와 도코 데스카','トイレはどこですか'],['카드 되나요?','카도 츠카에마스카','カード使えますか'],['○○역까지 가 주세요','○○에키마데 오네가이시마스','○○駅までお願いします']].map(r=>`<tr><td>${r[0]}</td><td><b>${r[1]}</b><div class="muted">${r[2]}</div></td></tr>`).join('')}</table></div>`;
@@ -2294,7 +2646,7 @@ function viewSettings(){
   const st=state.settings;
   return `
   <div class="card"><h2>여행 정보</h2>
-    <div class="field"><label>여행 이름</label><input type="text" data-set="name" value="${esc(st.name||'')}" placeholder="삿포로 여행"></div>
+    <div class="field"><label>여행 이름</label><input type="text" data-set="name" value="${esc(st.name||'')}" placeholder="${esc(TRIP.name)}"></div>
     <div class="grid2"><div class="field"><label>출발일</label><input type="date" data-set="start" value="${esc(st.start||'')}"></div><div class="field"><label>귀국일</label><input type="date" data-set="end" value="${esc(st.end||'')}"></div></div>
     <div class="field"><label>동행인 (쉼표로 구분, 나 포함)</label><input type="text" data-set="members" value="${esc(st.members||'')}" placeholder="민진, 친구1, 친구2"></div>
     <div class="grid2"><div class="field"><label>총 예산 (원)</label><input type="number" data-set="budget" value="${esc(st.budget||'')}" placeholder="예: 1500000"></div></div>
@@ -2310,11 +2662,11 @@ function viewSettings(){
     <p class="muted" style="margin-top:-4px">편명만 넣으면 출발 공항과 시간이 자동으로 채워져요. 도착 시간은 첫날 일정의 시작점으로, 출발 시간은 마지막 날 공항 도착 마감(출발 2시간 전)으로 연결돼요. 동행인도 같이 고칠 수 있어요.</p>
     ${flightForm('flightOut')}
     ${flightForm('flightIn')}
-    <div class="muted">자동 입력은 2026년 겨울 인천·청주 ↔ 신치토세 시간표 기준이에요. 가는 편: ${Object.keys(FLIGHT_TABLE).filter(x=>FLIGHT_TABLE[x].dir==='flightOut').join(', ')} / 오는 편: ${Object.keys(FLIGHT_TABLE).filter(x=>FLIGHT_TABLE[x].dir==='flightIn').join(', ')}. 항공사 사정으로 바뀔 수 있으니 예약 확인서와 한 번 맞춰 보세요. 목록에 없는 편명은 시간을 직접 넣으면 돼요.</div>
+    ${Object.keys(FLIGHT_TABLE).length?`<div class="muted">자동 입력은 2026년 겨울 인천·청주 ↔ 신치토세 시간표 기준이에요. 가는 편: ${Object.keys(FLIGHT_TABLE).filter(x=>FLIGHT_TABLE[x].dir==='flightOut').join(', ')} / 오는 편: ${Object.keys(FLIGHT_TABLE).filter(x=>FLIGHT_TABLE[x].dir==='flightIn').join(', ')}. 항공사 사정으로 바뀔 수 있으니 예약 확인서와 한 번 맞춰 보세요. 목록에 없는 편명은 시간을 직접 넣으면 돼요.</div>`:'<div class="muted">이 여행은 자동 시간표가 없어요. 편명과 시간을 직접 넣어 주세요.</div>'}
   </div>
-  <div class="card claudeonly"><h2>🌐 누구나 보는 공개 링크</h2>
-    <p style="margin-top:0">Claude를 안 쓰는 사람도 카톡으로 받은 링크만 누르면 일정·지도·체크리스트를 앱처럼 볼 수 있어요. 가계부와 설정은 보이지 않아요.</p>
-    <div class="row"><input type="text" readonly value="${PUBLIC_URL}" class="grow" id="publicUrl" onclick="this.select()"><button class="btn sec" data-copy-public>링크 복사</button></div>
+  <div class="card claudeonly"><h2>🌐 ${esc(TRIP.short)} 공유 링크</h2>
+    <p style="margin-top:0">이 링크를 받은 사람이 구글로 로그인하면 승인 요청이 와요. <b>이 여행에 승인한 사람만</b> 일정을 볼 수 있고, 다른 여행은 탭도 보이지 않아요.</p>
+    <div class="row"><input type="text" readonly value="${tripURL()}" class="grow" id="publicUrl" onclick="this.select()"><button class="btn sec" data-copy-public>링크 복사</button></div>
     ${state.isOwner?`<div class="row" style="margin-top:8px"><button class="btn" data-publish-public>🌐 공개 링크 업데이트</button><span class="muted">${state.settings.publicAt?fmtAt(state.settings.publicAt)+' 업데이트':''}</span></div>${pubErr?`<div class="warn">페이지 파일 업로드 실패: ${esc(pubErr)}</div>`:''}`:''}
     <div class="muted" style="margin-top:6px">공개 링크는 일정을 바꿀 때마다 자동으로 바뀌지 않아요. 일정을 고친 뒤 위 버튼을 누르거나, Claude 채팅에서 “공개 링크 업데이트해줘”라고 하면 반영돼요.</div>
   </div>
@@ -2348,7 +2700,7 @@ function viewSettings(){
 /* 항공편: 2026년 11월 인천 ↔ 신치토세 시간표 (NAVITIME 기준) */
 const PAGE_URL='https://claude.ai/artifact/Gc3abrqPSJz4eKtqerP7ew';
 const AIRLINES={RF:'에어로케이',KE:'대한항공',OZ:'아시아나항공',LJ:'진에어',TW:'티웨이항공','7C':'제주항공',ZE:'이스타항공',BX:'에어부산',RS:'에어서울',MM:'피치항공',YP:'에어프레미아',WE:'타이항공'};
-const FLIGHT_TABLE={
+const SAPPORO_FLIGHTS={
   ZE621:{dir:'flightOut',from:'인천(ICN)',dep:'07:40',arr:'10:20'}, OZ174:{dir:'flightOut',from:'인천(ICN)',dep:'08:00',arr:'10:45'},
   LJ203:{dir:'flightOut',from:'인천(ICN)',dep:'08:30',arr:'11:15'}, ZE625:{dir:'flightOut',from:'인천(ICN)',dep:'09:10',arr:'11:40'},
   KE765:{dir:'flightOut',from:'인천(ICN)',dep:'10:05',arr:'12:50'}, TW263:{dir:'flightOut',from:'인천(ICN)',dep:'10:20',arr:'13:10'},
@@ -2375,17 +2727,17 @@ function flightForm(k){
   const wrongDir=hit&&hit.dir!==k;
   const filled=hit&&!wrongDir&&f.dep===hit.dep&&f.arr===hit.arr;
   const status=!f.no?'':
-    wrongDir?`<div class="warn">${esc(f.no)}은(는) ${out?'신치토세 → 한국':'한국 → 신치토세'} 편이에요. ${out?'오는 편':'가는 편'} 칸에 넣어 주세요.</div>`:
-    hit&&filled?`<div class="picked"><span>✅ ${esc(airlineOf(f.no))} ${esc(f.no)} · ${out?`${esc(kr)} ${esc(f.dep||'')} 출발 → 신치토세 ${esc(f.arr||'--:--')} 도착`:`신치토세 ${esc(f.dep||'--:--')} 출발 → ${esc(kr)} ${esc(f.arr||'')} 도착`} (자동 입력)</span></div>${hit.note?`<div class="warn">${esc(hit.note)}</div>`:''}`:
-    hit?`<div class="warn">${esc(f.no)} 시간표: ${out?esc(hit.from||''):'신치토세'} ${esc(hit.dep||'?')} 출발 → ${out?'신치토세':esc(hit.to||'')} ${esc(hit.arr||'?')} 도착. 지금 칸의 시간과 달라요. <button class="btn sm" data-fl-fill="${k}">시간표대로 채우기</button></div>${hit.note?`<div class="warn">${esc(hit.note)}</div>`:''}`:
+    wrongDir?`<div class="warn">${esc(f.no)}은(는) ${out?APN()+' → 한국':'한국 → '+APN()} 편이에요. ${out?'오는 편':'가는 편'} 칸에 넣어 주세요.</div>`:
+    hit&&filled?`<div class="picked"><span>✅ ${esc(airlineOf(f.no))} ${esc(f.no)} · ${out?`${esc(kr)} ${esc(f.dep||'')} 출발 → ${APN()} ${esc(f.arr||'--:--')} 도착`:`${APN()} ${esc(f.dep||'--:--')} 출발 → ${esc(kr)} ${esc(f.arr||'')} 도착`} (자동 입력)</span></div>${hit.note?`<div class="warn">${esc(hit.note)}</div>`:''}`:
+    hit?`<div class="warn">${esc(f.no)} 시간표: ${out?esc(hit.from||''):APN()} ${esc(hit.dep||'?')} 출발 → ${out?APN():esc(hit.to||'')} ${esc(hit.arr||'?')} 도착. 지금 칸의 시간과 달라요. <button class="btn sm" data-fl-fill="${k}">시간표대로 채우기</button></div>${hit.note?`<div class="warn">${esc(hit.note)}</div>`:''}`:
     `<div class="warn">${esc(f.no)}은(는) 자동 목록에 없어요. 아래에 시간을 직접 넣어 주세요. <a href="https://www.google.com/search?q=${encodeURIComponent(f.no+' 항공편 시간')}" target="_blank" rel="noopener">${esc(f.no)} 시간 검색 ↗</a></div>`;
-  return `<h3>${out?'가는 편 (한국 → 신치토세)':'오는 편 (신치토세 → 한국)'}</h3>
+  return `<h3>${out?'가는 편 (한국 → '+APN()+')':'오는 편 ('+APN()+' → 한국)'}</h3>
     <div class="grid2"><div class="field"><label>편명</label><input type="text" data-fl="${k}.no" value="${esc(f.no||'')}" placeholder="${out?'예: KE765':'예: KE766'}" autocapitalize="characters"></div>
     <div class="field"><label>날짜</label><input type="date" data-fl="${k}.date" value="${esc(f.date||(out?st.start:st.end)||'')}"></div></div>
     ${status}
     <div class="grid2" style="margin-top:8px">${out
-      ?`<div class="field"><label>출발 공항</label>${krSel}</div><div class="field"><label>한국 출발 시간</label><input type="time" data-fl="${k}.dep" value="${esc(f.dep||'')}"></div><div class="field"><label>신치토세 도착 시간</label><input type="time" data-fl="${k}.arr" value="${esc(f.arr||'')}"></div>`
-      :`<div class="field"><label>도착 공항</label>${krSel}</div><div class="field"><label>신치토세 출발 시간</label><input type="time" data-fl="${k}.dep" value="${esc(f.dep||'')}"></div><div class="field"><label>한국 도착 시간</label><input type="time" data-fl="${k}.arr" value="${esc(f.arr||'')}"></div>`}</div>`;
+      ?`<div class="field"><label>출발 공항</label>${krSel}</div><div class="field"><label>한국 출발 시간</label><input type="time" data-fl="${k}.dep" value="${esc(f.dep||'')}"></div><div class="field"><label>${APN()} 도착 시간</label><input type="time" data-fl="${k}.arr" value="${esc(f.arr||'')}"></div>`
+      :`<div class="field"><label>도착 공항</label>${krSel}</div><div class="field"><label>${APN()} 출발 시간</label><input type="time" data-fl="${k}.dep" value="${esc(f.dep||'')}"></div><div class="field"><label>한국 도착 시간</label><input type="time" data-fl="${k}.arr" value="${esc(f.arr||'')}"></div>`}</div>`;
 }
 
 let lastFlightApplied={}; const flTimers={};
@@ -2396,7 +2748,7 @@ async function applyFlightNo(k,raw,final){
   if(!final && lastFlightApplied[k]===no && cur.no===no) return;
   cur.no=no;
   if(hit){
-    if(hit.dir!==k){ toast(k==='flightOut'?`${no}은(는) 신치토세 → 한국 편이에요. 오는 편에 넣어 주세요`:`${no}은(는) 한국 → 신치토세 편이에요. 가는 편에 넣어 주세요`); cur.auto=false; }
+    if(hit.dir!==k){ toast(k==='flightOut'?`${no}은(는) ${APN()} → 한국 편이에요. 오는 편에 넣어 주세요`:`${no}은(는) 한국 → ${APN()} 편이에요. 가는 편에 넣어 주세요`); cur.auto=false; }
     else { Object.assign(cur,{dep:hit.dep,arr:hit.arr,auto:true},hit.from?{from:hit.from}:{},hit.to?{to:hit.to}:{}); if(lastFlightApplied[k]!==no) toast(`${airlineOf(no)} ${no} 시간을 자동으로 넣었어요`); }
   } else cur.auto=false;
   lastFlightApplied[k]=no;
@@ -2424,12 +2776,12 @@ function dayText(day){
 }
 function tripText(onlyDay){
   const st=state.settings, out=[];
-  out.push(`🗾 ${st.name||'삿포로 여행'}`);
+  out.push(`🗾 ${st.name||TRIP.name}`);
   if(st.start&&st.end) out.push(`📅 ${st.start.slice(5).replace('-','/')} ~ ${st.end.slice(5).replace('-','/')} (${dayCount()-1}박 ${dayCount()}일)`);
   if(!onlyDay){
     const fo=st.flightOut||{}, fi=st.flightIn||{};
-    if(fo.no||fo.dep) out.push(`✈️ 가는 편 ${fo.no||''} ${fo.from||''} ${fo.dep||''} → 신치토세 ${fo.arr||''}`.replace(/\s+/g,' ').trim());
-    if(fi.no||fi.dep) out.push(`✈️ 오는 편 ${fi.no||''} 신치토세 ${fi.dep||''} → ${fi.to||''} ${fi.arr||''}`.replace(/\s+/g,' ').trim());
+    if(fo.no||fo.dep) out.push(`✈️ 가는 편 ${fo.no||''} ${fo.from||''} ${fo.dep||''} → ${APN()} ${fo.arr||''}`.replace(/\s+/g,' ').trim());
+    if(fi.no||fi.dep) out.push(`✈️ 오는 편 ${fi.no||''} ${APN()} ${fi.dep||''} → ${fi.to||''} ${fi.arr||''}`.replace(/\s+/g,' ').trim());
     hotels().forEach(h=>out.push(`🏨 ${h.name} (${dayLabel(Number(h.from||1)).replace(/^Day \d+ · /,'')} 체크인 ~ ${dayLabel(Number(h.to||dayCount())).replace(/^Day \d+ · /,'')} 체크아웃)`));
   }
   out.push('');
@@ -2502,14 +2854,15 @@ document.addEventListener('pointercancel',endDrag);
    ========================================================= */
 function render(){
   if(drag){ drag.pending=true; return; }
-  { const ok=canSeeMJ(); const nb=document.querySelector('nav [data-tab="mj"]'); if(nb) nb.style.display=ok?'':'none'; if(!ok&&state.tab==='mj') state.tab='plan'; }
+  { const ok=canSeeMJ()&&TRIP_ID==='sapporo'; const nb=document.querySelector('nav [data-tab="mj"]'); if(nb) nb.style.display=ok?'':'none'; if(!ok&&state.tab==='mj') state.tab='plan'; }
   // 입력 중인 칸의 포커스·커서 보존
   const ae=document.activeElement; let keep=null;
   if(ae&&ae.closest&&ae.closest('#app')&&(ae.tagName==='INPUT'||ae.tagName==='TEXTAREA'||ae.tagName==='SELECT')){
     keep={sel:selectorOf(ae),s:ae.selectionStart,e:ae.selectionEnd,v:ae.type==='checkbox'?null:ae.value};
   }
   const st=state.settings;
-  $('#tripTitle').textContent=st.name||'삿포로 여행';
+  const tName=canReadTrip(TRIP_ID)?(st.name||TRIP.name):'우리 여행'; $('#tripTitle').textContent=tName; try{document.title=tName+' · 여행 플래너'}catch(e){}
+  renderTripTabs();
   (()=>{const el=document.getElementById('dday');if(!el)return;if(!st.start||!st.end){el.style.display='none';return}
     const today=new Date(new Date().toLocaleString('en-US',{timeZone:'Asia/Seoul'}));today.setHours(0,0,0,0);
     const s0=new Date(st.start+'T00:00:00'),e0=new Date(st.end+'T00:00:00');const diff=Math.round((s0-today)/864e5);
@@ -2718,7 +3071,10 @@ document.addEventListener('click',async e=>{
   if(d.mjFilter){state.mjFilter=d.mjFilter;return render()}
   if(d.mjPick){const c=MJ_CLINICS.find(x=>x.id===d.mjPick);if(c){const b=mjBook();b.clinic=c.name;if(c.url)b.url=c.url;saveLS('mjBook',b);state.mjView='book';renderFresh=true;render();window.scrollTo({top:0,behavior:'smooth'});toast(c.name+'을(를) 예약 정보에 담았어요')}return}
   if(d.lmapFull!==undefined){const w=t.closest('.lmap-wrap');if(w)toggleFullMap(w);return}
-  if(d.tlPrep!==undefined){if(state.readOnly)return toast('보기 전용이에요');const have=new Set(state.checklist.map(i=>i.text));let o=Date.now(),n=0;for(const [cat,t] of TRAVELOG_PREP){if(have.has(t))continue;await writeDoc('checklist',uid(),{cat,text:t,done:false,who:'',order:o++});n++}state.tlOpen=true;return toast(n?`준비물에 ${n}개 담았어요`:'이미 다 담겨 있어요')}
+  if(d.tlPrep!==undefined){if(state.readOnly)return toast('보기 전용이에요');const have=new Set(state.checklist.map(i=>i.text));let o=Date.now(),n=0;for(const [cat,t] of tlPrep()){if(have.has(t))continue;await writeDoc('checklist',uid(),{cat,text:t,done:false,who:'',order:o++});n++}state.tlOpen=true;return toast(n?`준비물에 ${n}개 담았어요`:'이미 다 담겨 있어요')}
+  if(d.trip){return switchTrip(d.trip)}
+  if(d.tripAdd!==undefined){if(!state.isOwner)return toast('관리자만 여행을 추가할 수 있어요');return openTripAdd()}
+  if(d.tripAddSave!==undefined){return tripAddSave()}
   if(d.shopView){state.shopView=d.shopView;renderFresh=true;return render()}
   if(d.shopPrep!==undefined){if(state.readOnly)return toast('보기 전용이에요');const have=new Set(state.checklist.map(i=>i.text));let o=Date.now(),n=0;for(const t of SHOP_PREP){if(have.has(t))continue;await writeDoc('checklist',uid(),{cat:'쇼핑',text:t,done:false,who:'',order:o++});n++}return toast(n?`준비물 쇼핑 목록에 ${n}개 담았어요`:'이미 다 담겨 있어요')}
   if(d.shopCat){state.shopCat=d.shopCat;renderFresh=true;return render()}
@@ -2736,10 +3092,10 @@ document.addEventListener('click',async e=>{
   if(d.auth==='out'){ try{ await fb.auth.signOut(); }catch(e){} return; }
   if(d.fbClaim!==undefined) return fbClaimOwner();
   if(d.fbImport!==undefined) return fbImportSnapshot();
-  if(d.fbMember){ try{ await fb.fs.doc('members/'+d.fbMember).update({status:d.st}); toast(d.st==='approved'?'승인했어요':'승인을 취소했어요'); }catch(e){ toast('실패: '+(e.code||e.message)); } return; }
+  if(d.fbMember){ try{ if(TRIP_ID!=='sapporo'){ const m=fbState.members.find(x=>x.uid===d.fbMember)||{}; await fb.fs.doc('trips/'+TRIP_ID+'/members/'+d.fbMember).set({status:d.st,name:m.name||'',email:m.email||'',at:Date.now()}); } else await fb.fs.doc('members/'+d.fbMember).update({status:d.st}); toast(d.st==='approved'?'승인했어요':'승인을 취소했어요'); }catch(e){ toast('실패: '+(e.code||e.message)); } return; }
   if(d.fbMemberDel){ try{ await fb.fs.doc('members/'+d.fbMemberDel).delete(); }catch(e){ toast('실패: '+(e.code||e.message)); } return; }
   if(d.publishPublic!==undefined) return publishSnapshot();
-  if(d.copyPublic!==undefined){try{await navigator.clipboard.writeText(PUBLIC_URL);toast('공개 링크를 복사했어요')}catch(err){const el=$('#publicUrl');if(el){el.focus();el.select()}toast('링크를 길게 눌러 복사해 주세요')}return}
+  if(d.copyPublic!==undefined){try{await navigator.clipboard.writeText(tripURL());toast(TRIP.short+' 링크를 복사했어요')}catch(err){const el=$('#publicUrl');if(el){el.focus();el.select()}toast('링크를 길게 눌러 복사해 주세요')}return}
   if(d.copyInvite!==undefined){try{await navigator.clipboard.writeText(PAGE_URL);toast('초대 링크를 복사했어요')}catch(err){const el=$('#inviteUrl');if(el){el.focus();el.select()}toast('링크를 길게 눌러 복사해 주세요')}return}
   if(d.fxSave!==undefined){const v=Number($('#fxRate').value);if(!(v>=300&&v<=3000))return toast('100엔당 원화 금액을 넣어 주세요 (예: 850)');await saveFx(v);const el=$('#fxRate');if(el)el.value='';return}
   if(d.hotelSave!==undefined){const p=pickers.hotel;if(!p||!p.sel)return toast('숙소를 검색해서 골라 주세요');const s=p.sel;const list=hotels().slice();
@@ -2793,8 +3149,15 @@ document.addEventListener('input',e=>{
   if(t.id==='fxJ'){const k=$('#fxK');k.value=t.value?Math.round(Number(t.value)*rate()/100):'';return}
   if(t.id==='fxK'){const j=$('#fxJ');j.value=t.value?Math.round(Number(t.value)*100/rate()):'';return}
 });
+/* 날짜 칸: 숫자를 치는 도중(예: 31의 '3')에 저장·다시 그리기가 일어나 입력이 끊기던 문제 → 칸을 벗어날 때 한 번만 저장 */
+document.addEventListener('focusout',e=>{
+  const t=e.target; if(!t||t.type!=='date'||!t.__dirty) return;
+  t.__dirty=false; t.__commit=true; t.dispatchEvent(new Event('change',{bubbles:true})); t.__commit=false;
+});
+document.addEventListener('keydown',e=>{ const t=e.target; if(e.key==='Enter'&&t&&t.type==='date'&&t.__dirty) t.blur(); });
 document.addEventListener('change',async e=>{
   const t=e.target,d=t.dataset;
+  if(t.type==='date'&&(d.set||d.fl)&&!t.__commit&&document.activeElement===t){ t.__dirty=true; return; }
   if(d.fl){const [k,f]=d.fl.split('.');const cur={...(state.settings[k]||{})};
     if(f==='no'){ await applyFlightNo(k,t.value,true); return; }
     else { cur[f]=t.value; if(f==='dep'||f==='arr'||f==='from'||f==='to'){ const hit=FLIGHT_TABLE[cur.no]; if(hit&&hit[f]!==undefined&&hit[f]!==t.value) cur.auto=false; } }
@@ -2830,7 +3193,7 @@ document.addEventListener('mousedown',e=>{if(e.target.closest('.sugg'))e.prevent
 window.addEventListener('hashchange',()=>{const h=location.hash.slice(1);if(TABS.includes(h)&&h!==state.tab){state.tab=h;renderFresh=true;render()}});
 
 /* 시작 */
-loadLocal(); render(); initDB().then(()=>maybeAutoTour());
+applyRegion(); loadLocal(); render(); initDB().then(()=>maybeAutoTour());
 </script>
 </body>
 </html>
