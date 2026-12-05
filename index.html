@@ -880,7 +880,7 @@ function fbMembersCard(){
     <p class="muted" style="margin-bottom:0">승인된 사람은 일정·가계부·체크리스트를 고칠 수 있어요. 설정, 환율, 승인 관리는 관리자만 할 수 있어요.</p></div>`;
 }
 
-const APP_VER='2026.11.23-6';
+const APP_VER='2026.12.05-1';
 /* 공개 링크: 새 버전이 올라오면 자동으로 새로고침 (휴대폰 캐시 때문에 옛 화면이 보이는 문제 해결) */
 async function checkAppUpdate(){
   if(!(FB||VIEWER)||!/^https?:/.test(location.protocol)) return;
@@ -963,9 +963,13 @@ function dayLabel(i,short){
   return short? `Day ${i}<small>${md} ${DOW[d.getDay()]}</small>` : `Day ${i} · ${md} (${DOW[d.getDay()]})`;
 }
 function dayDate(i){const s=state.settings.start;if(!s)return '';const d=new Date(s);d.setDate(d.getDate()+i-1);return d.toISOString().slice(0,10)}
-function allPlaces(){return [...state.places.map(p=>({...p,custom:true})),...PLACES]}
+// 마운자로 관련 내용은 관리자와 승인된 동행인에게만 보여요 (Claude 미리보기는 관리자 본인만 열 수 있어서 항상 보임)
+function canSeeMJ(){return !(typeof FB!=='undefined'&&FB)||!!(state.isOwner||fbApproved())}
+const MJ_PIDS=['clara-clinic','lula-honin','lula-odori'];
+function isMJ(x){return !!x&&(MJ_PIDS.includes(x.pid||x.id)||/마운자로|マンジャロ|mounjaro/i.test((x.name||'')+' '+(x.memo||'')))}
+function allPlaces(){const a=[...state.places.map(p=>({...p,custom:true})),...PLACES];return canSeeMJ()?a:a.filter(p=>!isMJ(p))}
 function findPlace(name){const n=(name||'').trim();return allPlaces().find(p=>p.name===n)}
-function stopsOf(day){return state.stops.filter(s=>Number(s.day)===day).sort((a,b)=>(a.order??0)-(b.order??0))}
+function stopsOf(day){return state.stops.filter(s=>Number(s.day)===day&&(canSeeMJ()||!isMJ(s))).sort((a,b)=>(a.order??0)-(b.order??0))}
 function placeOfStop(s){
   const base = s.pid? allPlaces().find(p=>p.id===s.pid):null;
   return {...(base||{}),name:s.name,lat:Number(s.lat),lng:Number(s.lng),area:s.area||(base&&base.area)||inferArea(s.lat,s.lng)};
@@ -1366,7 +1370,26 @@ function dayItems(day){
   // 장소 없는 일정은 바로 앞(없으면 뒤) 장소 위치를 빌려 씀
   let last=null; for(const it of items){ if(it.noLoc){ if(last){it.lat=last.lat;it.lng=last.lng;it.area=last.area} } else last=it; }
   let next=null; for(let i=items.length-1;i>=0;i--){const it=items[i]; if(it.noLoc&&it.lat==null){ if(next){it.lat=next.lat;it.lng=next.lng;it.area=next.area} } else if(!it.noLoc) next=it; }
-  return items.filter(it=>it.lat!=null||it.noLoc).map(it=>it.lat==null?{...it,lat:AIRPORT.lat,lng:AIRPORT.lng,area:'airport',ghost:true}:it);
+  const out=items.filter(it=>it.lat!=null||it.noLoc).map(it=>it.lat==null?{...it,lat:AIRPORT.lat,lng:AIRPORT.lng,area:'airport',ghost:true}:it);
+  // 이동수단은 "이 장소 → 다음 장소" 짝으로 저장해서, 순서를 바꿔도 같은 짝이면 그대로 유지돼요
+  out.forEach((it,i)=>{
+    const nx=out[i+1]; const key=nx?(nx.stop&&!nx.virtual?nx.stop.id:(nx.virtual||'')):'';
+    it.nextKey=key;
+    if(it.virtual==='arr') it.modeNext=st.arrModeTo?(st.arrModeTo===key?(st.arrMode||''):''):(st.arrMode||'');
+    else if(it.stop){ const mt=it.stop.modeTo; it.modeNext=(mt&&typeof mt==='object')?((key&&mt[key])||''):(it.stop.modeNext||''); }
+  });
+  return out;
+}
+// 순서를 바꾸기 전에 지금 보이는 이동수단을 "짝" 기준으로 고정해 두기
+function freezeModes(day){
+  const m={};
+  for(const it of dayItems(day)){
+    if(!it.stop||it.virtual) continue;
+    const mt={...((it.stop.modeTo&&typeof it.stop.modeTo==='object')?it.stop.modeTo:{})};
+    if(it.modeNext&&it.nextKey) mt[it.nextKey]=it.modeNext;
+    m[it.stop.id]=mt;
+  }
+  return m;
 }
 function computeSchedule(items){
   const rt=computeRoute(items,items.map(x=>x.modeNext));
@@ -1499,7 +1522,7 @@ function viewPlan(){
           <div class="sub">${timeLine}${s.memo?' · '+esc(s.memo):''}</div>${alert}
           <div class="row needwrite" style="margin-top:6px;gap:6px"><input type="time" data-stop-time="${s.id}" value="${esc(s.time||'')}" style="width:120px;padding:5px 8px" title="도착 시간 지정 (비워두면 자동)"><select data-stop-stay="${s.id}" style="width:auto;padding:5px 8px" title="머무는 시간">${stayOpts(it.stay)}</select>${s.time?`<button class="btn sec sm" data-stop-clear-time="${s.id}">자동으로</button>`:''}</div></div>
           <div class="acts needwrite"><button class="icon drag-handle" data-drag="${s.id}" title="꾹 누른 채 위아래로 끌어서 순서 바꾸기" aria-label="순서 바꾸기">⠿</button><button class="icon" data-edit-stop="${s.id}" title="수정">✎</button><button class="icon" data-del-stop="${s.id}" title="삭제">🗑</button></div></div>`;
-      const segAttr = it.virtual==='arr'?'data-seg-arr="1"':(s?`data-seg-stop="${s.id}"`:'');
+      const segAttr = (it.virtual==='arr'?'data-seg-arr="1"':(s?`data-seg-stop="${s.id}"`:''))+` data-seg-next="${esc(it.nextKey||'')}"`;
       const nx=items[i+1];
       return `<div class="item" ${s&&!it.virtual?`data-sid="${s.id}"`:''}>` + head + (nx&&!nx.noLoc&&!(it.noLoc&&rt.segs[i].rk<0.05)?segHTML(rt.segs[i],it,nx,segAttr):(nx?'<div class="seg" style="padding:4px 0 4px 20px"></div>':'')) + `</div>`;
     }).join('')}</div>
@@ -2465,8 +2488,8 @@ async function endDrag(){
   const changed=order.join()!==d.startOrder.join();
   if(!changed){ render(); return; }
   // 새 순서 저장 (화면은 바로, 저장은 차례로)
-  const updates=[];
-  order.forEach((id,i)=>{const st=state.stops.find(x=>x.id===id); if(st&&(st.order||0)!==i+1){ const {id:_,...rest}=st; updates.push([id,{...rest,order:i+1,modeNext:''}]); }});
+  const updates=[]; const fz=freezeModes(state.day);
+  order.forEach((id,i)=>{const st=state.stops.find(x=>x.id===id); if(st&&((st.order||0)!==i+1||(!st.modeTo&&st.modeNext))){ const {id:_,...rest}=st; updates.push([id,{...rest,order:i+1,modeNext:'',modeTo:fz[id]||rest.modeTo||{}}]); }});
   for(const [id,data] of updates){ const k=state.stops.findIndex(x=>x.id===id); if(k>=0) state.stops[k]={...data,id}; }
   persistLocal('stops'); renderFresh=true; render();
   if(DB){ for(const [id,data] of updates){ try{ await DB.collection('stops').doc(id).set(data); }catch(e){ handleWriteError(e); break; } } }
@@ -2479,6 +2502,7 @@ document.addEventListener('pointercancel',endDrag);
    ========================================================= */
 function render(){
   if(drag){ drag.pending=true; return; }
+  { const ok=canSeeMJ(); const nb=document.querySelector('nav [data-tab="mj"]'); if(nb) nb.style.display=ok?'':'none'; if(!ok&&state.tab==='mj') state.tab='plan'; }
   // 입력 중인 칸의 포커스·커서 보존
   const ae=document.activeElement; let keep=null;
   if(ae&&ae.closest&&ae.closest('#app')&&(ae.tagName==='INPUT'||ae.tagName==='TEXTAREA'||ae.tagName==='SELECT')){
@@ -2613,7 +2637,8 @@ document.addEventListener('click',async e=>{
     const a=list[i],b=list[j];
     // 순서를 다시 매겨서 겹치지 않게
     const reordered=[...list];[reordered[i],reordered[j]]=[reordered[j],reordered[i]];
-    for(let k=0;k<reordered.length;k++){const s=reordered[k];if((s.order||0)!==k+1){const {id,...rest}=s;await writeDoc('stops',id,{...rest,order:k+1,modeNext:''})}}
+    const fz=freezeModes(state.day);
+    for(let k=0;k<reordered.length;k++){const s=reordered[k];if((s.order||0)!==k+1||(!s.modeTo&&s.modeNext)){const {id,...rest}=s;await writeDoc('stops',id,{...rest,order:k+1,modeNext:'',modeTo:fz[id]||rest.modeTo||{}})}}
     return;
   }
   if(d.delStop){const s=state.stops.find(x=>x.id===d.delStop);if(s&&await confirmBox(`“${s.name}”을(를) 일정에서 뺄까요?`))await deleteDoc('stops',s.id);return}
@@ -2625,18 +2650,19 @@ document.addEventListener('click',async e=>{
     const nd=Number($('#mDay').value);
     const {id,...rest}=s;
     const upd={...rest,name:$('#mName').value.trim()||s.name,time:$('#mTime').value,stay:Number($('#mStay').value),memo:$('#mMemo').value,cat:$('#mCat').value,lat:c.lat,lng:c.lng,area:c.lat==null?'':inferArea(c.lat,c.lng)};
-    if(nd!==Number(s.day)){upd.day=nd;upd.order=nextOrder(nd);upd.modeNext=''}
+    if(nd!==Number(s.day)){const fz=freezeModes(Number(s.day));upd.day=nd;upd.order=nextOrder(nd);upd.modeNext='';upd.modeTo=fz[s.id]||rest.modeTo||{}}
     closeModal();await writeDoc('stops',id,upd);return;
   }
-  if(d.segArr!==undefined){await saveSettings({arrMode:d.mode});return}
+  if(d.segArr!==undefined){await saveSettings({arrMode:d.mode,arrModeTo:d.segNext||''});return}
   if(d.stopClearTime){const x=state.stops.find(z=>z.id===d.stopClearTime);if(x){const {id,...rest}=x;await writeDoc('stops',id,{...rest,time:''})}return}
   if(d.sortTime!==undefined){
     const list=stopsOf(state.day);let last='';const keyed=list.map((x,i)=>{if(x.time)last=x.time;return {x,k:last||'00:00',i}});
     keyed.sort((p,q)=>p.k.localeCompare(q.k)||p.i-q.i);
-    let changed=0;for(let k=0;k<keyed.length;k++){const x=keyed[k].x;if((x.order||0)!==k+1){const {id,...rest}=x;await writeDoc('stops',id,{...rest,order:k+1,modeNext:''});changed++}}
+    const fz=freezeModes(state.day);
+    let changed=0;for(let k=0;k<keyed.length;k++){const x=keyed[k].x;if((x.order||0)!==k+1){const {id,...rest}=x;await writeDoc('stops',id,{...rest,order:k+1,modeNext:'',modeTo:fz[id]||rest.modeTo||{}});changed++}}
     return toast(changed?'시간순으로 정렬했어요':'이미 시간순이에요');
   }
-  if(d.segStop){const s=state.stops.find(x=>x.id===d.segStop);if(s&&!state.readOnly){const {id,...rest}=s;await writeDoc('stops',id,{...rest,modeNext:d.mode})}return}
+  if(d.segStop){const s=state.stops.find(x=>x.id===d.segStop);if(s&&!state.readOnly){const fz=freezeModes(Number(s.day));const mt={...(fz[s.id]||{})};if(d.segNext)mt[d.segNext]=d.mode;const {id,...rest}=s;await writeDoc('stops',id,{...rest,modeNext:d.segNext?'':d.mode,modeTo:mt})}return}
   // 거리 계산
   if(d.calcAdd!==undefined){const p=pickers.calc;if(!p||!p.sel)return toast('먼저 장소를 검색해서 골라 주세요');
     const s=p.sel;state.calc.push({name:s.name,lat:s.lat,lng:s.lng,area:s.area,h:s.h||'',st:s.st||[],tr:!!s.tr,pid:s.id||'',cat:s.cat||'내 장소'});saveLS('calc',state.calc);p.sel=null;p.q='';return render()}
