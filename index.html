@@ -122,6 +122,7 @@ td.r,th.r{text-align:right}
 .item.drag .stop{border-color:var(--accent2);box-shadow:0 12px 30px rgba(20,33,61,.25);background:#f7faff}
 body.is-dragging{user-select:none;-webkit-user-select:none}
 .fbapp .claudeonly{display:none!important}
+.viewonly nav button[data-tab=money],.viewonly nav button[data-tab=setup]{display:none!important}
 .viewer nav button[data-tab=setup],.viewer .ownonly,.notowner nav button[data-tab=setup]{display:none!important}
 
 header{background:#13254a!important;padding:0!important;min-height:230px;display:flex;align-items:flex-end}
@@ -1023,6 +1024,7 @@ function subscribeAll(once){
     render();
   },e=>{ once('settings'); }));
   for(const c of COLLS){
+    if(c==='expenses'&&FB&&!fullAccess()) continue;
     keep(DB.collection(c).onSnapshot(q=>{ if(!ok())return;
       state[c]=q.docs.map(d=>({...d.data(),id:d.id}));
       if(!q.metadata.fromCache){ once(c); subLoaded.add(c); if(c==='stops') maybeAutoTour(); if(c==='checklist') maybeAutoTravelog(); }
@@ -1036,16 +1038,18 @@ const FB=window.__FB__||null;
 const FB_CONF={apiKey:"AIzaSyC37Jy8uDjXMg0ukLkn9iGS3pzFzaYcfQo",authDomain:"sapporo-trip-7c748.firebaseapp.com",projectId:"sapporo-trip-7c748",storageBucket:"sapporo-trip-7c748.firebasestorage.app",messagingSenderId:"277571167250",appId:"1:277571167250:web:680951c6ffdf74bab824cb"};
 const FB_SDK='https://www.gstatic.com/firebasejs/10.12.2/';
 let fb=null;
-const fbState={access:{},tripMember:null,tripMembers:{},user:null,ownerUid:null,ownerLoaded:false,member:null,memberLoaded:false,creating:false,members:[],membersUnsub:null};
+const fbState={pub:{},pubLoaded:false,access:{},tripMember:null,tripMembers:{},user:null,ownerUid:null,ownerLoaded:false,member:null,memberLoaded:false,creating:false,members:[],membersUnsub:null};
 function loadScript(src){return new Promise((res,rej)=>{const el=document.createElement('script');el.src=src;el.onload=res;el.onerror=()=>rej(new Error('load '+src));document.head.appendChild(el)})}
 function fbWrap(fs){
   const base='trips/'+TRIP_ID;
   const mapDoc=p=>p==='trip/settings'?base:(p==='admin/fx'?'trips/sapporo/fx/main':base+'/'+p);
   return {doc:p=>fs.doc(mapDoc(p)),collection:c=>fs.collection(base+'/'+c)};
 }
+function fullAccess(){ return !FB||state.isOwner||fbApproved(); }
 function canReadTrip(id){
   if(!FB) return true;
   if(state.isOwner) return true;
+  if(fbState.pub&&fbState.pub[id]) return true;
   if(!fbState.user) return false;
   if(id==='sapporo') return !!(fbState.member&&fbState.member.status==='approved');
   return !!(fbState.access&&fbState.access[id]);
@@ -1064,9 +1068,12 @@ function syncAccess(){
   const ok=canReadTrip(TRIP_ID);
   if(!ok){
     const alt=tripList().find(t=>canReadTrip(t.id));
-    if(alt&&fbState.ownerLoaded&&(TRIP_ID==='sapporo'?fbState.memberLoaded:(fbState.accessLoaded||{})[TRIP_ID])){ setTimeout(()=>switchTrip(alt.id),0); return; }
+    const ready=fbState.ownerLoaded&&fbState.pubLoaded&&(!fbState.user||(TRIP_ID==='sapporo'?fbState.memberLoaded:(fbState.accessLoaded||{})[TRIP_ID]));
+    if(alt&&ready){ setTimeout(()=>switchTrip(alt.id),0); return; }
     if(lastReadable!==false){ lastReadable=false; stopSubs(); state.settings={}; state.stops=[]; state.expenses=[]; state.checklist=[]; state.places=[]; }
-  } else if(lastReadable!==true){ lastReadable=true; stopSubs(); DB=fbWrap(fb.fs); subscribeAll(); }
+  } else { const key='r'+fullAccess(); if(lastReadable!==key){ lastReadable=key; stopSubs(); if(!fullAccess()) state.expenses=[]; DB=fbWrap(fb.fs); subscribeAll(); } }
+  document.body.classList.toggle('viewonly',!fullAccess());
+  if(!fullAccess()&&(state.tab==='money'||state.tab==='setup')) state.tab='plan';
 }
 function fbApproved(){
   if(TRIP_ID==='sapporo') return !!(fbState.member&&fbState.member.status==='approved');
@@ -1091,8 +1098,9 @@ function applyRole(){
   state.isOwner=!!(u&&fbState.ownerUid&&u.uid===fbState.ownerUid); ownerChecked=true;
   state.readOnly=!(state.isOwner||fbApproved());
   document.body.classList.toggle('ro',state.readOnly); document.body.classList.toggle('notowner',!state.isOwner);
-  if(!u) setSync('on','보기 전용 · 로그인하면 편집 요청');
+  if(!u) setSync('on',canReadTrip(TRIP_ID)?'👀 보기 전용':'🔒 로그인 필요');
   else if(state.isOwner) setSync('on','👑 관리자 · '+(u.displayName||u.email||''));
+  else if(!fbApproved()&&canReadTrip(TRIP_ID)) setSync('on','👀 보기 전용 · '+(u.displayName||''));
   else if(fbApproved()) setSync('on','✏️ 편집 가능 · '+(u.displayName||''));
   else setSync('wait','⏳ 승인 대기 중 · '+(u.displayName||''));
   if(state.isOwner&&TRIP_ID!=='sapporo'&&!tripMembersUnsub&&fb){ tripMembersUnsub=fb.fs.collection('trips/'+TRIP_ID+'/members').onSnapshot(q=>{const m={};q.docs.forEach(d=>m[d.id]=d.data());fbState.tripMembers=m;render()},()=>{}); }
@@ -1131,6 +1139,7 @@ async function initFirebase(){
   const fs=firebase.firestore(); try{ fs.settings({ignoreUndefinedProperties:true,merge:true}); }catch(e){}
   const auth=firebase.auth();
   fb={fs,auth}; DB=fbWrap(fs); state.mode='cloud'; watchRegistry();
+  fs.doc('meta/public').onSnapshot(s=>{ fbState.pub=s.exists?(s.data()||{}):{}; fbState.pubLoaded=true; applyRole(); },()=>{ fbState.pubLoaded=true; applyRole(); });
   renderAuth();
   fs.doc('admin/owner').onSnapshot(s=>{ fbState.ownerUid=s.exists?s.data().uid:null; fbState.ownerLoaded=true; applyRole(); },()=>{ fbState.ownerLoaded=true; applyRole(); });
   let memberUnsub=null;
@@ -1165,9 +1174,19 @@ function fbBanner(){
   const u=fbState.user;
   if(u&&fbState.ownerLoaded&&!fbState.ownerUid) return `<div class="card" style="border:2px solid var(--accent)"><h2>👑 관리자 지정</h2><p style="margin-top:0">아직 이 앱의 관리자가 없어요. 지금 로그인한 <b>${esc(u.email||u.displayName||'')}</b> 계정을 관리자로 지정할까요? (한 번 지정하면 바꿀 수 없어요)</p><button class="btn" data-fb-claim>이 계정을 관리자로 지정</button></div>`;
   if(false) return `<div class="card" style="border:2px solid var(--accent2)"><h2>📦 기존 일정 가져오기</h2><p style="margin-top:0">Claude 플래너에서 마지막으로 공개한 일정·가계부·체크리스트를 이 앱으로 옮겨요.</p><button class="btn" data-fb-import>기존 일정 가져오기</button></div>`;
+  if(u&&!state.isOwner&&!fbApproved()&&canReadTrip(TRIP_ID)) return '';
   if(u&&!state.isOwner&&!fbApproved()) return `<div class="card"><h2>⏳ 승인 대기 중</h2><p style="margin:0">관리자에게 승인을 요청했어요. 승인되면 이 화면에서 바로 일정을 보고 장소 추가, 지출 입력, 체크리스트 수정을 할 수 있어요.</p></div>`;
+  if(!u&&canReadTrip(TRIP_ID)) return '';
   if(!u) return `<div class="card"><div class="row" style="justify-content:space-between"><span>🔒 일정은 승인받은 가족·동행인만 볼 수 있어요. 구글로 로그인하면 관리자에게 승인 요청이 가요.</span><button class="btn sm" data-auth="in">🔑 구글로 로그인</button></div></div>`;
   return '';
+}
+function fbPublicCard(){
+  if(!FB||!state.isOwner) return '';
+  const on=!!(fbState.pub||{})[TRIP_ID];
+  return `<div class="card" style="${on?'':'border:2px solid var(--accent2)'}"><h2>🔓 ${esc(TRIP.short)} 링크로 보기</h2>
+    <p style="margin-top:0">${on?'켜져 있어요. 링크를 받은 사람은 <b>로그인 없이</b> 이 여행의 일정·지도·체크리스트를 볼 수 있어요. 고치기·가계부·설정은 안 보여요.':'꺼져 있어요. 지금은 승인받은 사람만 이 여행을 볼 수 있어요.'}</p>
+    <p class="muted">다른 여행은 이 설정과 상관없이 계속 숨겨져요.</p>
+    <button class="btn ${on?'sec':''}" data-pub-toggle>${on?'링크로 보기 끄기':'링크로 보기 켜기'}</button></div>`;
 }
 function fbMembersCard(){
   if(!FB||!state.isOwner) return '';
@@ -1181,7 +1200,7 @@ function fbMembersCard(){
     <p class="muted" style="margin-bottom:0">승인된 사람은 일정·가계부·체크리스트를 고칠 수 있어요. 설정, 환율, 승인 관리는 관리자만 할 수 있어요.</p></div>`;
 }
 
-const APP_VER='2026.12.05-5';
+const APP_VER='2026.12.07-3';
 /* 공개 링크: 새 버전이 올라오면 자동으로 새로고침 (휴대폰 캐시 때문에 옛 화면이 보이는 문제 해결) */
 async function checkAppUpdate(){
   if(!(FB||VIEWER)||!/^https?:/.test(location.protocol)) return;
@@ -1804,7 +1823,7 @@ function viewPlan(){
   ${dayCardsHTML(day)}
   <div class="card" id="dayDetail">
     ${orphan?`<div class="warn">여행 기간 밖의 날짜에 장소 ${orphan}개가 남아 있어요. 설정에서 기간을 늘리면 다시 보여요.</div>`:''}
-    ${noFlight?`<div class="warn">설정 탭에 항공편 시간을 넣으면 첫날 도착 시간과 마지막 날 출발 시간이 일정에 자동으로 들어가요. <button class="btn sm sec" data-tab="setup">항공편 넣기</button></div>`:''}
+    ${noFlight&&!state.readOnly?`<div class="warn">설정 탭에 항공편 시간을 넣으면 첫날 도착 시간과 마지막 날 출발 시간이 일정에 자동으로 들어가요. <button class="btn sm sec" data-tab="setup">항공편 넣기</button></div>`:''}
     <div class="row" style="justify-content:space-between;margin-top:12px"><h2 style="margin:0">${dayLabel(day)}</h2><div class="row" style="gap:6px"><button class="btn sec sm" data-share-day>💬 이 날 공유</button><button class="btn sm" data-share-all>💬 전체 일정 공유</button></div></div>
     ${(()=>{const mp=[],mm=[];items.forEach((it,i)=>{if(it.noLoc)return;if(mp.length)mm.push(rt.segs[i-1].o.k==='none'?'walk':rt.segs[i-1].o.k);mp.push(it)});return mapSVG(mp,mm)})()}
     ${statsHTML(rt)}
@@ -2318,6 +2337,30 @@ function settle(){
   }
   return {bal,tx,total};
 }
+/* 1:1 정산: 다른 사람 거쳐서 상계하지 않고 두 사람 사이만 계산 */
+function jo(n,a,b){const c=String(n||'').slice(-1).charCodeAt(0);return (c>=0xAC00&&c<=0xD7A3&&(c-0xAC00)%28)?a:b}
+function settlePairs(){
+  const ms=members(); const owe={}; const items={}; const share={}; ms.forEach(m=>share[m]=0);
+  const key=(a,b)=>a<b?a+'|'+b:b+'|'+a;
+  for(const e of state.expenses){
+    const krw=toKRW(Number(e.amount)||0,e.cur,effRate(e));
+    const split=(e.split&&e.split.length?e.split:ms).filter(x=>ms.includes(x)); if(!split.length) continue;
+    const sh=krw/split.length; split.forEach(m=>share[m]+=sh);
+    if(!ms.includes(e.paidBy)) continue;
+    for(const m of split){ if(m===e.paidBy) continue;
+      const k=key(m,e.paidBy); (owe[k]=owe[k]||{})[m+'>'+e.paidBy]=((owe[k]||{})[m+'>'+e.paidBy]||0)+sh;
+      (items[k]=items[k]||[]).push({who:m,to:e.paidBy,amt:sh,title:e.title,date:e.date});
+    }
+  }
+  const pairs=[];
+  for(let i=0;i<ms.length;i++) for(let j=i+1;j<ms.length;j++){
+    const a=ms[i],b=ms[j],k=key(a,b),o=owe[k]||{};
+    const ab=o[a+'>'+b]||0, ba=o[b+'>'+a]||0; if(!ab&&!ba) continue;
+    const net=Math.round(ab-ba);
+    pairs.push({a,b,ab,ba,from:net>0?a:b,to:net>0?b:a,amt:Math.abs(net),items:(items[k]||[]).sort((x,y)=>(x.date||'').localeCompare(y.date||''))});
+  }
+  return {pairs,share};
+}
 function viewMoney(){
   const ms=members(); const ex=[...state.expenses].sort((a,b)=>(b.date||'').localeCompare(a.date||'')||(b.ts||0)-(a.ts||0));
   const {bal,tx,total}=settle();
@@ -2357,10 +2400,11 @@ function viewMoney(){
     <div class="row"><button class="btn" data-ex-save>${ed?'수정 저장':'추가'}</button>${ed?'<button class="btn sec" data-ex-cancel>취소</button>':''}</div>
   </div>
   ${travelogHTML()}
-  ${ms.length>1?`<div class="card"><h2>정산</h2>
-    <table><tr><th>이름</th><th class="r">낸 돈</th><th class="r">받을/줄 돈</th></tr>${ms.map(m=>`<tr><td>${esc(m)}</td><td class="r">${won(paid[m])}</td><td class="r" style="color:${bal[m]>=0?'var(--ok)':'var(--accent)'}">${bal[m]>=0?'+':''}${won(bal[m])}</td></tr>`).join('')}</table>
-    <h3>이렇게 보내면 끝나요</h3>${tx.length?tx.map(t=>`<div class="check"><span class="t"><b>${esc(t.from)}</b> → <b>${esc(t.to)}</b></span><b>${won(t.amt)}</b></div>`).join(''):'<div class="muted">정산할 금액이 없어요 👍</div>'}
-  </div>`:`<div class="card muted">설정에서 동행인 이름을 넣으면 누가 누구에게 얼마를 보내면 되는지 계산해 드려요.</div>`}
+  ${ms.length>1?(()=>{const live=settlePairs().pairs.filter(p=>p.amt>=1); const net={}; ms.forEach(m=>net[m]=0); live.forEach(p=>{net[p.to]+=p.amt; net[p.from]-=p.amt});
+    return `<div class="card"><h2>정산</h2>
+    <table><tr><th>이름</th><th class="r">낸 돈</th><th class="r">받을/줄 돈</th></tr>${ms.map(m=>`<tr><td>${esc(m)}</td><td class="r">${won(paid[m])}</td><td class="r" style="color:${net[m]>=0?'var(--ok)':'var(--accent)'}">${net[m]>=0?'+':''}${won(net[m])}</td></tr>`).join('')}</table>
+    <h3>이렇게 보내면 끝나요</h3>${live.length?live.map(t=>`<div class="check"><span class="t"><b>${esc(t.from)}</b> → <b>${esc(t.to)}</b></span><b>${won(t.amt)}</b></div>`).join(''):'<div class="muted">정산할 금액이 없어요 👍</div>'}
+  </div>`})():`<div class="card muted">설정에서 동행인 이름을 넣으면 누가 누구에게 얼마를 보내면 되는지 계산해 드려요.</div>`}
   <div class="card"><h2>분류별</h2>${EXP_CATS.map(c=>`<div style="margin-bottom:8px"><div class="row" style="justify-content:space-between;font-size:14px"><span>${c}</span><span>${won(byCat[c])}</span></div><div class="bar"><i style="width:${byCat[c]/maxCat*100}%"></i></div></div>`).join('')}</div>
   <div class="card"><h2>지출 내역 <span class="muted">${ex.length}건</span></h2>
     ${ex.length?`<table><tr><th>날짜</th><th>내용</th><th class="r">금액</th><th></th></tr>${ex.map(e=>`<tr><td class="muted">${esc((e.date||'').slice(5))}</td><td>${esc(e.title)}<div class="muted">${esc(e.cat||'')} · ${esc(e.paidBy||'')} 결제${e.pay&&e.pay!=='트래블로그'?' · '+esc(e.pay):e.cur!=='KRW'?' · 💳':''}${e.taxfree?' · 🧾면세':''}${e.split&&e.split.length&&e.split.length<ms.length?' · '+e.split.map(esc).join(', '):''}</div></td><td class="r"><b>${e.cur==='KRW'?won(e.amount):yen(e.amount)}</b>${e.cur==='KRW'?'':`<div class="muted">${won(toKRW(e.amount,'JPY',effRate(e)))}<br>100엔=${effRate(e).toLocaleString()}원${(state.fx.exRates||{})[e.id]?' 👑':''}</div>${state.isOwner?`<button class="btn sec sm" style="margin-top:4px" data-ex-rate="${e.id}">환율 수정</button>`:''}`}</td><td class="r needwrite" style="white-space:nowrap"><button class="icon" data-ex-edit="${e.id}">✎</button><button class="icon" data-ex-del="${e.id}">🗑</button></td></tr>`).join('')}</table>`:'<div class="empty">아직 지출이 없어요.</div>'}
@@ -2670,6 +2714,7 @@ function viewSettings(){
     ${state.isOwner?`<div class="row" style="margin-top:8px"><button class="btn" data-publish-public>🌐 공개 링크 업데이트</button><span class="muted">${state.settings.publicAt?fmtAt(state.settings.publicAt)+' 업데이트':''}</span></div>${pubErr?`<div class="warn">페이지 파일 업로드 실패: ${esc(pubErr)}</div>`:''}`:''}
     <div class="muted" style="margin-top:6px">공개 링크는 일정을 바꿀 때마다 자동으로 바뀌지 않아요. 일정을 고친 뒤 위 버튼을 누르거나, Claude 채팅에서 “공개 링크 업데이트해줘”라고 하면 반영돼요.</div>
   </div>
+  ${fbPublicCard()}
   ${fbMembersCard()}
   <div class="card claudeonly"><h2>🔗 동행인 초대</h2>
     <div class="row"><input type="text" readonly value="${PAGE_URL}" class="grow" id="inviteUrl" onclick="this.select()"><button class="btn" data-copy-invite>링크 복사</button></div>
@@ -3072,6 +3117,7 @@ document.addEventListener('click',async e=>{
   if(d.mjPick){const c=MJ_CLINICS.find(x=>x.id===d.mjPick);if(c){const b=mjBook();b.clinic=c.name;if(c.url)b.url=c.url;saveLS('mjBook',b);state.mjView='book';renderFresh=true;render();window.scrollTo({top:0,behavior:'smooth'});toast(c.name+'을(를) 예약 정보에 담았어요')}return}
   if(d.lmapFull!==undefined){const w=t.closest('.lmap-wrap');if(w)toggleFullMap(w);return}
   if(d.tlPrep!==undefined){if(state.readOnly)return toast('보기 전용이에요');const have=new Set(state.checklist.map(i=>i.text));let o=Date.now(),n=0;for(const [cat,t] of tlPrep()){if(have.has(t))continue;await writeDoc('checklist',uid(),{cat,text:t,done:false,who:'',order:o++});n++}state.tlOpen=true;return toast(n?`준비물에 ${n}개 담았어요`:'이미 다 담겨 있어요')}
+  if(d.pubToggle!==undefined){if(!state.isOwner)return;const on=!(fbState.pub||{})[TRIP_ID];try{await fb.fs.doc('meta/public').set({...(fbState.pub||{}),[TRIP_ID]:on});toast(on?'링크로 보기를 켰어요':'링크로 보기를 껐어요')}catch(err){toast('실패: '+(err.code||err.message)+' · Firebase 규칙을 업데이트했는지 확인해 주세요')}return}
   if(d.trip){return switchTrip(d.trip)}
   if(d.tripAdd!==undefined){if(!state.isOwner)return toast('관리자만 여행을 추가할 수 있어요');return openTripAdd()}
   if(d.tripAddSave!==undefined){return tripAddSave()}
